@@ -16,7 +16,7 @@ def IOC(d, t, nr, size): return (d << 30) | (size << 16) | (ord(t) << 8) | nr
 def EVIOCGBIT(ev, n): return IOC(2, 'E', 0x20 + ev, n)
 def EVIOCGABS(code): return IOC(2, 'E', 0x40 + code, 24)
 EVIOCGID, EVIOCGNAME, EVIOCGPROP = IOC(2, 'E', 0x02, 8), IOC(2, 'E', 0x06, 256), IOC(2, 'E', 0x09, 4)
-EVIOCGRAB, EVIOCGKEY = IOC(1, 'E', 0x90, 4), IOC(2, 'E', 0x18, 96)
+EVIOCGRAB, EVIOCGKEY, EVIOCSCLOCKID = IOC(1, 'E', 0x90, 4), IOC(2, 'E', 0x18, 96), IOC(1, 'E', 0xa0, 4)
 EV_SYN, EV_KEY, EV_REL, EV_ABS, EV_MSC = 0, 1, 2, 3, 4
 FORWARDED_TYPES = {EV_SYN, EV_KEY, EV_REL, EV_ABS, EV_MSC}
 KEY_LEFTCTRL, KEY_RIGHTCTRL, KEY_LEFTMETA, KEY_RIGHTMETA, KEY_K = 29, 97, 125, 126, 37
@@ -85,6 +85,7 @@ def input_devices(pointers=True):
             continue
         desc = describe(fd)
         k = kind(desc)
+        fcntl.ioctl(fd, EVIOCSCLOCKID, struct.pack('i', time.CLOCK_MONOTONIC))  # timestamps comparable to time.monotonic()
         if k == 'keyboard' or (k == 'pointer' and pointers):
             found.append((fd, k, desc))
         else:
@@ -156,15 +157,11 @@ def share(host, pointers=True):
             if time.time() > deadline:
                 notify('A key, button or finger stayed down; not switching.', 'critical'); return
             time.sleep(0.01)
+        grab_time = {}
         for f in fds:
+            grab_time[f] = time.monotonic()
             fcntl.ioctl(f, EVIOCGRAB, 1)
         grabbed = True
-        for f in fds:  # drop input queued before the grab; the local desktop already handled it
-            try:
-                while os.read(f, EVSZ * 64):
-                    pass
-            except BlockingIOError:
-                pass
         if any(k == 'pointer' for _, k, _ in devices):
             notify(f'Your keyboard and touchpad now control {host}. Press SUPER+CTRL+K to take them back.')
         else:
@@ -184,7 +181,9 @@ def share(host, pointers=True):
                     continue
                 idx, k = index[f]
                 for i in range(0, len(data) - EVSZ + 1, EVSZ):
-                    _, _, typ, code, value = struct.unpack('llHHi', data[i:i + EVSZ])
+                    sec, usec, typ, code, value = struct.unpack('llHHi', data[i:i + EVSZ])
+                    if sec + usec / 1e6 < grab_time[f]:  # queued before the grab; the local desktop handled it
+                        continue
                     if typ not in FORWARDED_TYPES:
                         continue
                     if typ == EV_KEY and k == 'keyboard':
