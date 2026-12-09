@@ -60,36 +60,23 @@ keyhopper watches for **Super + Ctrl + K** itself and stops.
 Use `keyhopper --keyboard-only HOST` to share just the keyboard and keep the
 touchpad and mouse on the sender.
 
-**Hyprland**
+**Hyprland (Omarchy, `~/.config/hypr/bindings.lua`)**
 
-keyhopper waits for every key to be released before it takes the keyboard.
-Until then the sender's Hyprland still sees the keys, so letting go of Ctrl a
-moment before K fires **Super + K** (on Omarchy, the keybindings menu). The
-bindings below avoid that by parking Hyprland in a submap with no other
-shortcuts until keyhopper exits. Pressing the hotkey again inside it leaves the
-submap, in case it ever gets stuck.
-
-Omarchy (`~/.config/hypr/bindings.lua`):
+Omarchy already binds **Super + Ctrl + K** to "Herdr keybindings", and Hyprland
+runs both bindings, which opens that menu every time you switch. `o.rebind`
+replaces Omarchy's binding (or pick a different key with `o.bind`):
 
 ```lua
-hl.define_submap("keyhopper", function()
-  hl.bind("SUPER + CTRL + K", hl.dsp.submap("reset"))  -- Hyprland won't enter an empty submap
-end)
-o.bind("SUPER + CTRL + K", "Type on my-desktop", function()
-  hl.dispatch(hl.dsp.submap("keyhopper"))
-  hl.dispatch(hl.dsp.exec_cmd([[keyhopper my-desktop; hyprctl dispatch 'hl.dsp.submap("reset")']]))
-end)
+o.rebind("SUPER + CTRL + K", "Type on my-desktop", "keyhopper my-desktop")
 ```
 
-`hyprland.conf`:
+**Hyprland (`hyprland.conf`)**
 
 ```
-bind = SUPER CTRL, K, exec, keyhopper my-desktop; hyprctl dispatch submap reset
-bind = SUPER CTRL, K, submap, keyhopper
-submap = keyhopper
-bind = SUPER CTRL, K, submap, reset
-submap = reset
+bind = SUPER CTRL, K, exec, keyhopper my-desktop
 ```
+
+Check nothing else uses the key first: `hyprctl binds | grep -B3 -A6 "key: K"`.
 
 **Sway**
 
