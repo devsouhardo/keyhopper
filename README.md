@@ -1,9 +1,10 @@
 # keyhopper
 
-Hop your keyboard to another Linux machine with one hotkey.
+Hop your keyboard and touchpad to another Linux machine with one hotkey.
 
-Press **Super + Ctrl + K** on your laptop and everything you type goes to your
-desktop instead. Press it again and the keyboard comes back. It works on
+Press **Super + Ctrl + K** on your laptop and everything you type, and every
+swipe and click on the touchpad, goes to your desktop instead. Press it again
+and they come back. It works on
 Wayland (Hyprland, Sway, GNOME, KDE) and X11, because it works below the
 compositor, at the Linux input layer.
 
@@ -11,8 +12,9 @@ compositor, at the Linux input layer.
  laptop (sender)                                     desktop (receiver)
 ┌──────────────────────┐   ssh (over LAN / Tailscale)   ┌──────────────────────────┐
 │ keyhopper            │ ─────────────────────────────▶ │ keyhopper-recv           │
-│  grabs the keyboard  │   3 bytes per key event        │  virtual uinput keyboard │
-│  (evdev EVIOCGRAB)   │   (keycode, up/down)           │  → compositor → app      │
+│  grabs keyboard and  │   raw evdev events,            │  virtual copies of those │
+│  touchpad/mouse      │   11 bytes each                │  devices (uinput)        │
+│  (evdev EVIOCGRAB)   │                                │  → compositor → app      │
 └──────────────────────┘                                └──────────────────────────┘
 ```
 
@@ -20,6 +22,8 @@ compositor, at the Linux input layer.
 - **No dependencies.** Two Python scripts using only the standard library. No daemon, no open port.
 - **Secure.** Keys travel inside SSH; the receiver only exists while a session is connected.
 - **Every key.** Super, media keys and compositor shortcuts all work. The receiver uses its own keyboard layout.
+- **Real touchpad.** The receiver gets a copy of your touchpad, so tap-to-click, two-finger scroll and gestures
+  work and follow the receiver's own touchpad settings. Mice work too.
 - **Fails safe.** If the connection drops, the sender lets go of the keyboard; the receiver releases any keys still held.
 
 ## Install
@@ -48,6 +52,9 @@ keyhopper --bench my-desktop
 the sender's keyboard is grabbed, so your compositor can't see the hotkey;
 keyhopper watches for **Super + Ctrl + K** itself and stops.
 
+Use `keyhopper --keyboard-only HOST` to share just the keyboard and keep the
+touchpad and mouse on the sender.
+
 **Hyprland (Omarchy, `~/.config/hypr/bindings.lua`)**
 
 ```lua
@@ -67,6 +74,9 @@ bindsym Mod4+Ctrl+k exec keyhopper my-desktop
 ```
 
 On GNOME or KDE, add a custom shortcut that runs `keyhopper my-desktop`.
+
+Update both machines together: a sender and receiver from different versions
+refuse to connect and tell you which side to reinstall.
 
 ## Permissions
 
@@ -109,29 +119,34 @@ to a DERP relay (the machines can't reach each other directly), expect an extra
 
 ## Limitations
 
-- Keyboard only. The mouse and touchpad stay on the sender.
+- Switching is by hotkey only; moving the cursor off the edge of the screen does not switch machines.
+- Touchscreens stay on the sender.
 - Nothing on screen says where your keyboard is, apart from the notification.
 - Caps Lock LED and clipboard are not synced.
 - One direction per session (run the sender on the other machine to go the other way).
 - If the receiver's screen is locked, keys go to its lock screen.
 
-For a shared mouse, clipboard and edge switching, look at
+For edge switching or clipboard sharing, look at
 [lan-mouse](https://github.com/feschber/lan-mouse) or
 [Deskflow](https://github.com/deskflow/deskflow).
 
 ## How it works
 
-1. `keyhopper` finds every input device with a full set of letter keys, waits
-   until no key is held, then takes an exclusive grab (`EVIOCGRAB`) so the
-   local compositor stops receiving them.
-2. It starts `keyhopper-recv` on the receiver over SSH. The receiver creates a
-   virtual keyboard through `/dev/uinput`, which the receiver's compositor
-   treats like a newly plugged-in USB keyboard.
-3. Each key press and release is sent as 3 bytes (keycode, up/down).
-   Autorepeat events are dropped; the receiver repeats keys on its own.
-4. On Super + Ctrl + K, a second launch, or a dropped connection, the sender
-   releases the grab, and the receiver releases any held keys and removes
-   the virtual keyboard.
+1. `keyhopper` finds every keyboard (any device with a full set of letter
+   keys), touchpad and mouse, and reads each one's capabilities: keys,
+   axes and their ranges, and properties such as "this is a clickpad".
+2. It starts `keyhopper-recv` on the receiver over SSH and sends those
+   descriptions. The receiver creates a matching virtual device for each
+   one through `/dev/uinput`. Its compositor (and libinput) treats them
+   like devices plugged into the receiver, so touchpad gestures, scrolling
+   and acceleration use the receiver's settings.
+3. The sender waits until no key, button or finger is down, then takes an
+   exclusive grab (`EVIOCGRAB`) so its own compositor stops seeing them.
+4. Every input event is forwarded as is, 11 bytes each, batched per read.
+   Keyboard autorepeat is dropped; the receiver repeats keys on its own.
+5. On Super + Ctrl + K, a second launch, or a dropped connection, the sender
+   releases the grab, and the receiver releases any held keys and buttons
+   and removes the virtual devices.
 
 ## License
 
