@@ -1,4 +1,9 @@
-# keyhopper
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/logo-dark.svg">
+    <img src="docs/logo-light.svg" alt="keyhopper" width="305">
+  </picture>
+</p>
 
 Hop your keyboard and touchpad to another Linux machine with one hotkey.
 
