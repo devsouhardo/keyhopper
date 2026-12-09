@@ -156,16 +156,14 @@ def share(host, pointers=True):
             if time.time() > deadline:
                 notify('A key, button or finger stayed down; not switching.', 'critical'); return
             time.sleep(0.01)
-        grab_time = {}
         for f in fds:
-            # Everything queued so far was handled by the local desktop: discard it before the grab
-            # (so it can't overflow the queue later), and skip anything stamped before the grab.
+            # Everything queued so far was handled by the local desktop: discard it right before
+            # the grab, so it is neither replayed on the remote nor able to overflow the queue.
             try:
                 while os.read(f, EVSZ * 64):
                     pass
             except BlockingIOError:
                 pass
-            grab_time[f] = time.time()  # evdev timestamps default to CLOCK_REALTIME
             fcntl.ioctl(f, EVIOCGRAB, 1)
         grabbed = True
         if any(k == 'pointer' for _, k, _ in devices):
@@ -187,9 +185,7 @@ def share(host, pointers=True):
                     continue
                 idx, k = index[f]
                 for i in range(0, len(data) - EVSZ + 1, EVSZ):
-                    sec, usec, typ, code, value = struct.unpack('llHHi', data[i:i + EVSZ])
-                    if sec + usec / 1e6 < grab_time[f]:  # queued before the grab; the local desktop handled it
-                        continue
+                    _, _, typ, code, value = struct.unpack('llHHi', data[i:i + EVSZ])
                     if typ not in FORWARDED_TYPES:
                         continue
                     if typ == EV_KEY and k == 'keyboard':
