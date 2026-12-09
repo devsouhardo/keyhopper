@@ -1,0 +1,145 @@
+#!/usr/bin/env python3
+"""keyhopper: use this machine's keyboard to type on another Linux machine.
+
+  keyhopper HOST            start sharing (run it again to stop)
+  keyhopper --bench HOST    measure round-trip latency to HOST
+
+While sharing, press SUPER+CTRL+K to take the keyboard back.
+HOST is anything `ssh` accepts; it can also come from $KEYHOPPER_HOST.
+Extra ssh options: $KEYHOPPER_SSH_OPTS. Remote command: $KEYHOPPER_REMOTE
+(default: ~/.local/bin/keyhopper-recv).
+"""
+import fcntl, os, re, select, shlex, signal, socket, struct, subprocess, sys, time
+
+def IOW(t, nr, size): return (1 << 30) | (size << 16) | (ord(t) << 8) | nr
+def IOR(t, nr, size): return (2 << 30) | (size << 16) | (ord(t) << 8) | nr
+EVIOCGRAB, EVIOCGKEY = IOW('E', 0x90, 4), IOR('E', 0x18, 96)
+EV_KEY = 1
+KEY_LEFTCTRL, KEY_RIGHTCTRL, KEY_LEFTMETA, KEY_RIGHTMETA, KEY_K = 29, 97, 125, 126, 37
+PING = 0xFFFF
+EVSZ = struct.calcsize('llHHi')
+PIDFILE = os.path.join(os.environ.get('XDG_RUNTIME_DIR', f'/run/user/{os.getuid()}'), 'keyhopper.pid')
+
+def notify(msg, urgency='normal'):
+    try:
+        subprocess.Popen(['notify-send', '-u', urgency, '-a', 'keyhopper',
+                          '-h', 'string:x-canonical-private-synchronous:keyhopper', 'keyhopper', msg],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except FileNotFoundError:
+        pass
+    print(f'keyhopper: {msg}', file=sys.stderr)
+
+def keyboards():
+    """Event devices that look like real keyboards (have Q, A, Z and Space)."""
+    devs = []
+    for block in open('/proc/bus/input/devices').read().split('\n\n'):
+        h = re.search(r'H: Handlers=.*?(event\d+)', block)
+        k = re.search(r'B: KEY=([0-9a-f ]+)', block)
+        if 'keyhopper' in block or not (h and k):
+            continue
+        bits = int(''.join(w.rjust(16, '0') for w in k.group(1).split()), 16)
+        if all(bits >> c & 1 for c in (16, 30, 44, 57)):
+            devs.append('/dev/input/' + h.group(1))
+    return devs
+
+def start_ssh(host):
+    remote = os.environ.get('KEYHOPPER_REMOTE', '~/.local/bin/keyhopper-recv')
+    cmd = ['ssh', '-T', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5', '-o', 'IPQoS=lowdelay',
+           '-o', 'ServerAliveInterval=3', '-o', 'ServerAliveCountMax=2',
+           *shlex.split(os.environ.get('KEYHOPPER_SSH_OPTS', '')),
+           host, f'{remote} {shlex.quote(socket.gethostname())}']
+    p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0)
+    if p.stdout.readline() != b'READY\n':
+        p.kill(); raise RuntimeError(f'could not start keyhopper-recv on {host}')
+    return p
+
+def send(p, code, value):
+    p.stdin.write(struct.pack('<Hb', code, value))
+
+def bench(host, n=300):
+    t0 = time.perf_counter(); p = start_ssh(host); setup = time.perf_counter() - t0
+    rtts = []
+    for _ in range(n):
+        t = time.perf_counter(); send(p, PING, 0); p.stdout.read(1)
+        rtts.append((time.perf_counter() - t) * 1000)
+        time.sleep(0.005)
+    p.stdin.close(); p.wait()
+    rtts.sort()
+    pct = lambda q: rtts[min(len(rtts) - 1, int(q * len(rtts)))]
+    print(f'connect + virtual keyboard setup: {setup * 1000:.0f} ms')
+    print(f'round trip over {n} pings: min {rtts[0]:.2f}  p50 {pct(.5):.2f}  p95 {pct(.95):.2f}  '
+          f'p99 {pct(.99):.2f}  max {rtts[-1]:.2f} ms')
+    print(f'keypress latency (one way): ~{pct(.5) / 2:.2f} ms typical, ~{pct(.99) / 2:.2f} ms p99')
+
+def share(host):
+    # Toggle: launching again while a share is running stops it.
+    try:
+        os.kill(int(open(PIDFILE).read()), signal.SIGTERM); return
+    except (FileNotFoundError, ValueError, ProcessLookupError):
+        pass
+    open(PIDFILE, 'w').write(str(os.getpid()))
+    fds, p = [], None
+    try:
+        try:
+            fds = [os.open(d, os.O_RDONLY | os.O_NONBLOCK) for d in keyboards()]
+        except PermissionError:
+            notify('No read access to /dev/input (see README, "Permissions").', 'critical'); return
+        if not fds:
+            notify('No keyboard found.', 'critical'); return
+        try:
+            p = start_ssh(host)
+        except Exception as e:
+            notify(str(e), 'critical'); return
+        # Wait for the hotkey to be released so no key gets stuck down locally.
+        deadline = time.time() + 3
+        while time.time() < deadline and any(any(fcntl.ioctl(f, EVIOCGKEY, bytes(96))) for f in fds):
+            time.sleep(0.01)
+        for f in fds:
+            fcntl.ioctl(f, EVIOCGRAB, 1)
+        notify(f'Typing on {host}. Press SUPER+CTRL+K to take the keyboard back.')
+        signal.signal(signal.SIGTERM, lambda *a: (_ for _ in ()).throw(KeyboardInterrupt))
+        held = set()
+        while True:
+            r, _, _ = select.select(fds + [p.stdout], [], [])
+            if p.stdout in r:
+                notify(f'Lost connection to {host}; keyboard is back.', 'critical'); return
+            for f in r:
+                try:
+                    data = os.read(f, EVSZ * 64)
+                except BlockingIOError:
+                    continue
+                for i in range(0, len(data) - EVSZ + 1, EVSZ):
+                    _, _, typ, code, value = struct.unpack('llHHi', data[i:i + EVSZ])
+                    if typ != EV_KEY or value == 2:  # skip autorepeat; the remote repeats on its own
+                        continue
+                    if (value == 1 and code == KEY_K and held & {KEY_LEFTMETA, KEY_RIGHTMETA}
+                            and held & {KEY_LEFTCTRL, KEY_RIGHTCTRL}):
+                        return
+                    (held.add if value else held.discard)(code)
+                    send(p, code, value)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        if p:
+            try: p.stdin.close()  # remote releases anything still held
+            except Exception: pass
+            try: p.wait(2)
+            except Exception: p.kill()
+        for f in fds:
+            try: fcntl.ioctl(f, EVIOCGRAB, 0); os.close(f)
+            except OSError: pass
+        try: os.unlink(PIDFILE)
+        except FileNotFoundError: pass
+        if p: notify('Keyboard is back.')
+
+def main():
+    args = [a for a in sys.argv[1:] if not a.startswith('-')]
+    if '-h' in sys.argv or '--help' in sys.argv:
+        print(__doc__.strip()); return
+    host = args[0] if args else os.environ.get('KEYHOPPER_HOST')
+    if not host:
+        print(__doc__.strip(), file=sys.stderr); sys.exit(2)
+    bench(host) if '--bench' in sys.argv else share(host)
+
+if __name__ == '__main__':
+    main()

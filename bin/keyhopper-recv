@@ -1,0 +1,54 @@
+#!/usr/bin/env python3
+"""keyhopper-recv: runs on the machine being typed on.
+
+Reads key events from stdin (sent by `keyhopper` over SSH) and replays them
+through a virtual uinput keyboard. Standard library only.
+"""
+import fcntl, os, struct, sys, time
+
+def IOW(t, nr, size): return (1 << 30) | (size << 16) | (ord(t) << 8) | nr
+def IO(t, nr): return (ord(t) << 8) | nr
+UI_SET_EVBIT, UI_SET_KEYBIT = IOW('U', 100, 4), IOW('U', 101, 4)
+UI_DEV_SETUP, UI_DEV_CREATE, UI_DEV_DESTROY = IOW('U', 3, 92), IO('U', 1), IO('U', 2)
+EV_SYN, EV_KEY = 0, 1
+PING = 0xFFFF
+
+source = (sys.argv[1] if len(sys.argv) > 1 else 'remote')[:40]
+try:
+    fd = os.open('/dev/uinput', os.O_WRONLY | os.O_NONBLOCK)
+except PermissionError:
+    sys.stderr.write('keyhopper-recv: no write access to /dev/uinput (see README, "Permissions")\n')
+    sys.exit(1)
+fcntl.ioctl(fd, UI_SET_EVBIT, EV_KEY)
+fcntl.ioctl(fd, UI_SET_EVBIT, EV_SYN)
+for code in range(1, 256):
+    fcntl.ioctl(fd, UI_SET_KEYBIT, code)
+name = f'keyhopper ({source})'.encode()[:79]
+fcntl.ioctl(fd, UI_DEV_SETUP, struct.pack('<HHHH80sI', 0x06, 0x1d6b, 0x0104, 1, name, 0))
+fcntl.ioctl(fd, UI_DEV_CREATE)
+time.sleep(0.15)  # give the compositor a moment to pick up the new device
+
+def emit(code, value):
+    os.write(fd, struct.pack('llHHi', 0, 0, EV_KEY, code, value) + struct.pack('llHHi', 0, 0, EV_SYN, 0, 0))
+
+held = set()
+out = sys.stdout.buffer
+out.write(b'READY\n'); out.flush()
+buf = b''
+try:
+    while True:
+        chunk = os.read(0, 4096)
+        if not chunk:
+            break
+        buf += chunk
+        while len(buf) >= 3:
+            code, value = struct.unpack('<Hb', buf[:3]); buf = buf[3:]
+            if code == PING:
+                out.write(b'P'); out.flush(); continue
+            emit(code, value)
+            (held.add if value else held.discard)(code)
+finally:
+    for code in list(held):  # never leave a key stuck down
+        emit(code, 0)
+    fcntl.ioctl(fd, UI_DEV_DESTROY)
+    os.close(fd)
