@@ -1,54 +1,111 @@
 #!/usr/bin/env python3
 """keyhopper-recv: runs on the machine being typed on.
 
-Reads key events from stdin (sent by `keyhopper` over SSH) and replays them
-through a virtual uinput keyboard. Standard library only.
-"""
-import fcntl, os, struct, sys, time
+Reads device descriptions and input events from stdin (sent by `keyhopper`
+over SSH) and replays them through virtual uinput devices that copy the
+sender's keyboards, touchpads and mice. Standard library only.
 
-def IOW(t, nr, size): return (1 << 30) | (size << 16) | (ord(t) << 8) | nr
-def IO(t, nr): return (ord(t) << 8) | nr
-UI_SET_EVBIT, UI_SET_KEYBIT = IOW('U', 100, 4), IOW('U', 101, 4)
-UI_DEV_SETUP, UI_DEV_CREATE, UI_DEV_DESTROY = IOW('U', 3, 92), IO('U', 1), IO('U', 2)
-EV_SYN, EV_KEY = 0, 1
-PING = 0xFFFF
+Protocol (version 2), sender -> receiver:
+  b'D' idx:u8 len:u16 json    describe device idx (capabilities, see keyhopper)
+  b'R'                        all devices described; create them
+  b'E' idx:u8 type:u16 code:u16 value:i32
+  b'P'                        ping, answered with b'P'
+Receiver -> sender: "KEYHOPPER 2\n" at start, "READY\n" once devices exist.
+"""
+import fcntl, json, os, struct, sys, time
+
+def IOC(d, t, nr, size): return (d << 30) | (size << 16) | (ord(t) << 8) | nr
+UI_SET_EVBIT, UI_SET_KEYBIT, UI_SET_RELBIT = IOC(1, 'U', 100, 4), IOC(1, 'U', 101, 4), IOC(1, 'U', 102, 4)
+UI_SET_ABSBIT, UI_SET_MSCBIT, UI_SET_PROPBIT = IOC(1, 'U', 103, 4), IOC(1, 'U', 104, 4), IOC(1, 'U', 110, 4)
+UI_DEV_SETUP, UI_ABS_SETUP = IOC(1, 'U', 3, 92), IOC(1, 'U', 4, 28)
+UI_DEV_CREATE, UI_DEV_DESTROY = IOC(0, 'U', 1, 0), IOC(0, 'U', 2, 0)
+EV_SYN, EV_KEY, EV_REL, EV_ABS, EV_MSC = 0, 1, 2, 3, 4
+EVENT = struct.Struct('<BHHi')
+PROTO = 2
 
 source = (sys.argv[1] if len(sys.argv) > 1 else 'remote')[:40]
-try:
-    fd = os.open('/dev/uinput', os.O_WRONLY | os.O_NONBLOCK)
-except PermissionError:
-    sys.stderr.write('keyhopper-recv: no write access to /dev/uinput (see README, "Permissions")\n')
-    sys.exit(1)
-fcntl.ioctl(fd, UI_SET_EVBIT, EV_KEY)
-fcntl.ioctl(fd, UI_SET_EVBIT, EV_SYN)
-for code in range(1, 256):
-    fcntl.ioctl(fd, UI_SET_KEYBIT, code)
-name = f'keyhopper ({source})'.encode()[:79]
-fcntl.ioctl(fd, UI_DEV_SETUP, struct.pack('<HHHH80sI', 0x06, 0x1d6b, 0x0104, 1, name, 0))
-fcntl.ioctl(fd, UI_DEV_CREATE)
-time.sleep(0.15)  # give the compositor a moment to pick up the new device
-
-def emit(code, value):
-    os.write(fd, struct.pack('llHHi', 0, 0, EV_KEY, code, value) + struct.pack('llHHi', 0, 0, EV_SYN, 0, 0))
-
-held = set()
 out = sys.stdout.buffer
-out.write(b'READY\n'); out.flush()
-buf = b''
-try:
-    while True:
-        chunk = os.read(0, 4096)
-        if not chunk:
-            break
-        buf += chunk
-        while len(buf) >= 3:
-            code, value = struct.unpack('<Hb', buf[:3]); buf = buf[3:]
-            if code == PING:
-                out.write(b'P'); out.flush(); continue
-            emit(code, value)
-            (held.add if value else held.discard)(code)
-finally:
-    for code in list(held):  # never leave a key stuck down
-        emit(code, 0)
-    fcntl.ioctl(fd, UI_DEV_DESTROY)
-    os.close(fd)
+
+def say(line):
+    out.write(line); out.flush()
+
+def create(desc):
+    """Create a uinput device that copies the capabilities in desc."""
+    fd = os.open('/dev/uinput', os.O_WRONLY | os.O_NONBLOCK)
+    fcntl.ioctl(fd, UI_SET_EVBIT, EV_SYN)
+    for ev, bit_ioctl, codes in ((EV_KEY, UI_SET_KEYBIT, desc['keys']), (EV_REL, UI_SET_RELBIT, desc['rels']),
+                                 (EV_ABS, UI_SET_ABSBIT, [int(a) for a in desc['abs']]), (EV_MSC, UI_SET_MSCBIT, desc['msc'])):
+        if codes:
+            fcntl.ioctl(fd, UI_SET_EVBIT, ev)
+            for code in codes:
+                fcntl.ioctl(fd, bit_ioctl, code)
+    for code, info in desc['abs'].items():
+        fcntl.ioctl(fd, UI_ABS_SETUP, struct.pack('<HH6i', int(code), 0, *info))
+    for prop in desc['props']:
+        fcntl.ioctl(fd, UI_SET_PROPBIT, prop)
+    name = f"keyhopper {source}: {desc['name']}".encode()[:79]
+    bus, vendor, product, version = desc['id']
+    fcntl.ioctl(fd, UI_DEV_SETUP, struct.pack('<HHHH80sI', bus, vendor, product, version, name, 0))
+    fcntl.ioctl(fd, UI_DEV_CREATE)
+    return fd
+
+def main():
+    try:
+        os.close(os.open('/dev/uinput', os.O_WRONLY))
+    except PermissionError:
+        sys.stderr.write('keyhopper-recv: no write access to /dev/uinput (see README, "Permissions")\n')
+        sys.exit(1)
+    say(b'KEYHOPPER %d\n' % PROTO)
+    descs, devs = {}, {}
+    held = {}  # idx -> set of keys/buttons currently down
+    buf = b''
+    try:
+        while True:
+            chunk = os.read(0, 65536)
+            if not chunk:
+                break
+            buf += chunk
+            writes = []  # [idx, [events]] runs, kept in wire order across devices
+            while buf:
+                tag = buf[:1]
+                if tag == b'E':
+                    if len(buf) < 1 + EVENT.size:
+                        break
+                    idx, typ, code, value = EVENT.unpack_from(buf, 1); buf = buf[1 + EVENT.size:]
+                    if idx not in devs:
+                        continue
+                    if not writes or writes[-1][0] != idx:
+                        writes.append([idx, []])
+                    writes[-1][1].append(struct.pack('llHHi', 0, 0, typ, code, value))
+                    if typ == EV_KEY:
+                        (held[idx].add if value else held[idx].discard)(code)
+                elif tag == b'P':
+                    buf = buf[1:]; say(b'P')
+                elif tag == b'D':
+                    if len(buf) < 4:
+                        break
+                    idx, n = struct.unpack_from('<BH', buf, 1)
+                    if len(buf) < 4 + n:
+                        break
+                    descs[idx] = json.loads(buf[4:4 + n]); buf = buf[4 + n:]
+                elif tag == b'R':
+                    buf = buf[1:]
+                    for idx, desc in descs.items():
+                        devs[idx] = create(desc); held[idx] = set()
+                    time.sleep(0.2)  # give the compositor a moment to pick up the new devices
+                    say(b'READY\n')
+                else:
+                    sys.stderr.write(f'keyhopper-recv: bad message {tag!r}\n'); return
+            for idx, events in writes:
+                os.write(devs[idx], b''.join(events))
+    finally:
+        for idx, fd in devs.items():
+            # Never leave a key or mouse button stuck down.
+            release = b''.join(struct.pack('llHHi', 0, 0, EV_KEY, code, 0) for code in held[idx])
+            if release:
+                os.write(fd, release + struct.pack('llHHi', 0, 0, EV_SYN, 0, 0))
+            fcntl.ioctl(fd, UI_DEV_DESTROY)
+            os.close(fd)
+
+if __name__ == '__main__':
+    main()
