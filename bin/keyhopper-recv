@@ -65,7 +65,7 @@ def main():
             if not chunk:
                 break
             buf += chunk
-            writes = {}
+            writes = []  # [idx, [events]] runs, kept in wire order across devices
             while buf:
                 tag = buf[:1]
                 if tag == b'E':
@@ -74,7 +74,9 @@ def main():
                     idx, typ, code, value = EVENT.unpack_from(buf, 1); buf = buf[1 + EVENT.size:]
                     if idx not in devs:
                         continue
-                    writes.setdefault(idx, []).append(struct.pack('llHHi', 0, 0, typ, code, value))
+                    if not writes or writes[-1][0] != idx:
+                        writes.append([idx, []])
+                    writes[-1][1].append(struct.pack('llHHi', 0, 0, typ, code, value))
                     if typ == EV_KEY:
                         (held[idx].add if value else held[idx].discard)(code)
                 elif tag == b'P':
@@ -94,7 +96,7 @@ def main():
                     say(b'READY\n')
                 else:
                     sys.stderr.write(f'keyhopper-recv: bad message {tag!r}\n'); return
-            for idx, events in writes.items():
+            for idx, events in writes:
                 os.write(devs[idx], b''.join(events))
     finally:
         for idx, fd in devs.items():

@@ -137,7 +137,7 @@ def share(host, pointers=True):
     except (FileNotFoundError, ValueError, ProcessLookupError):
         pass
     open(PIDFILE, 'w').write(str(os.getpid()))
-    devices, p = [], None
+    devices, p, grabbed = [], None, False
     try:
         try:
             devices = input_devices(pointers)
@@ -152,10 +152,19 @@ def share(host, pointers=True):
         fds = [fd for fd, _, _ in devices]
         # Wait until no key, button or finger is down, so nothing gets stuck locally.
         deadline = time.time() + 3
-        while time.time() < deadline and any(any(fcntl.ioctl(f, EVIOCGKEY, bytes(96))) for f in fds):
+        while any(any(fcntl.ioctl(f, EVIOCGKEY, bytes(96))) for f in fds):
+            if time.time() > deadline:
+                notify('A key, button or finger stayed down; not switching.', 'critical'); return
             time.sleep(0.01)
         for f in fds:
             fcntl.ioctl(f, EVIOCGRAB, 1)
+        grabbed = True
+        for f in fds:  # drop input queued before the grab; the local desktop already handled it
+            try:
+                while os.read(f, EVSZ * 64):
+                    pass
+            except BlockingIOError:
+                pass
         if any(k == 'pointer' for _, k, _ in devices):
             notify(f'Your keyboard and touchpad now control {host}. Press SUPER+CTRL+K to take them back.')
         else:
@@ -202,7 +211,7 @@ def share(host, pointers=True):
             os.close(fd)
         try: os.unlink(PIDFILE)
         except FileNotFoundError: pass
-        if p: notify('Your keyboard is back.')
+        if grabbed: notify('Your keyboard is back.')
 
 def main():
     if '-h' in sys.argv or '--help' in sys.argv:

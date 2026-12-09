@@ -13,7 +13,7 @@ compositor, at the Linux input layer.
 ┌──────────────────────┐   ssh (over LAN / Tailscale)   ┌──────────────────────────┐
 │ keyhopper            │ ─────────────────────────────▶ │ keyhopper-recv           │
 │  grabs keyboard and  │   raw evdev events,            │  virtual copies of those │
-│  touchpad/mouse      │   11 bytes each                │  devices (uinput)        │
+│  touchpad/mouse      │   10 bytes each                │  devices (uinput)        │
 │  (evdev EVIOCGRAB)   │                                │  → compositor → app      │
 └──────────────────────┘                                └──────────────────────────┘
 ```
@@ -142,7 +142,7 @@ For edge switching or clipboard sharing, look at
    and acceleration use the receiver's settings.
 3. The sender waits until no key, button or finger is down, then takes an
    exclusive grab (`EVIOCGRAB`) so its own compositor stops seeing them.
-4. Every input event is forwarded as is, 11 bytes each, batched per read.
+4. Every input event is forwarded as is, 10 bytes each, batched per read.
    Keyboard autorepeat is dropped; the receiver repeats keys on its own.
 5. On Super + Ctrl + K, a second launch, or a dropped connection, the sender
    releases the grab, and the receiver releases any held keys and buttons
