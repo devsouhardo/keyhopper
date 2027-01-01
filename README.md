@@ -88,6 +88,22 @@ process stays running, so use a second terminal when testing without a hotkey.
 See the [session and transport benchmarks](docs/sessions.md) for cold starts,
 repeat activations and the experimental mutual TLS comparison.
 
+## Battery use
+
+While sharing, the sender writes input immediately. It attaches a health
+check to the next report once 500 ms have passed since the last reply. If
+there is no input, it sleeps up to two seconds before probing. The overall
+deadline remains 2.5 seconds from the previous reply. A quiet link thus has
+about 500 ms to respond. Longer network stalls can trigger fallback or
+return control locally.
+
+When control is local, the parked sender closes the input devices and waits
+for the next toggle, SSH disconnect or idle expiry. Keyhopper sends no probes
+in this state. Persistent sessions respect any SSH keepalives already set
+in your SSH configuration. Use `keyhopper --stop` to close the session early.
+
+See [battery and latency measurements](docs/battery.md) for results and limits.
+
 ## Automatic LAN and Tailscale fallback
 
 Configure two SSH aliases for **the same machine and user**. The example
@@ -221,6 +237,8 @@ signal handling, file locking and process creation.
 - `make check` runs Blood checks, lint and unit tests.
 - `make test` adds isolated SSH integration and interoperability tests.
 - `make benchmark` compares both executables against Python revision `a215330`.
+- `make benchmark-power` measures sender and SSH activity over isolated
+  loopback TCP with socat. Set `KH_COMPARE` as below to compare builds.
 - `make benchmark-input` tests continuous input over SSH with 1 ms of delay
   each way. It needs socat and the same network isolation tools as
   `make benchmark-delay`. Set `KH_COMPARE` to a directory containing an

@@ -19,7 +19,7 @@ Both builds used Blood 0.0.26 in release mode and OpenSSH 10.6p2. The baseline w
 
 ## What changed
 
-While switching, Keyhopper now listens to the device with a held key, button or contact. A release can wake the sender immediately. It checks every device again, discards input already delivered locally and grabs only when the devices are neutral. The five-millisecond watchdog still checks for a missing event. The three-second limit, SSH failure handling and local cancellation remain in place.
+While switching, Keyhopper now listens to the device with a held key, button or contact. A release can wake the sender immediately. It checks every device again, discards input already delivered locally and grabs only when the devices are neutral. The build tested here checked for missing events every five milliseconds. The [current sender](battery.md) uses a 100 ms fallback timer. The three-second limit, SSH failure handling and local cancellation remain in place.
 
 The sender now tracks just the four Ctrl and Super keys needed for the return shortcut, separately for each keyboard. It packs the original eight payload bytes with a two-byte header. The receiver reuses space for 64 Linux events and leaves the timestamp fields zero. It flushes on device changes, control messages, a full buffer or the end of a read. No timer waits for additional reports. The receiver still tracks remote keys, buttons and contacts for cleanup.
 
@@ -32,7 +32,7 @@ In a separate live test the desktop sent 1,000 ICMP echoes per route to the same
 | Direct LAN | 1.40 ms | 6.13 ms | 21.30 ms | 35.30 ms |
 | Direct Tailscale | 2.27 ms | 7.77 ms | 22.60 ms | 40.20 ms |
 
-The LAN median was 38% lower. These are reverse-direction round trips. Dividing the difference by two suggests about 0.44 ms per input if the path is symmetric. No SSH input or clock synchronization was involved in this test. The routes had similar long spikes. Increasing the frequency of background pings failed to eliminate those spikes, so the production heartbeat stays unchanged.
+The LAN median was 38% lower. These are reverse-direction round trips. Dividing the difference by two suggests about 0.44 ms per input if the path is symmetric. No SSH input or clock synchronization was involved in this test. The routes had similar long spikes. Increasing the frequency of background pings failed to eliminate those spikes, so this experiment did not increase heartbeat frequency.
 
 When both machines share a LAN, compare the two SSH paths from the sender. Use an existing SSH host identity for the desktop and its current LAN address. The example assumes the verified host key is recorded under `my-desktop`. Replace both sample names and the documentation address with the actual values.
 

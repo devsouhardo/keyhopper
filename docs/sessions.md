@@ -18,7 +18,7 @@ Parked         Keep SSH and virtual devices → resume or expire after 60 second
 
 Each activation requires an acknowledgement on the ordered SSH stream. The receiver accepts input only in its sharing state. A suspend acknowledgement follows outstanding writes, key and button releases, and the end of tracked [multitouch contacts](https://docs.kernel.org/input/multi-touch-protocol.html). A fresh activation rereads the physical slot and drops pre-grab events. If device descriptions differ, the sender rebuilds the channel. No events are replayed on reconnection.
 
-The owner sends a probe every 500 ms while sharing and allows 2 seconds for a reply. The receiver expires after 5 seconds of active input-stream silence or 65 seconds of parked silence. These are software deadlines. They require the corresponding process to be scheduled. A nonresponsive receiver in the test triggered local release before SSH shutdown. A frozen local grab owner requires separate supervision. Use `keyhopper --stop` to terminate the owner. The idle window is configurable from 1 to 60 seconds with `KEYHOPPER_IDLE_SECONDS`.
+The build in this study sent a probe every 500 ms while sharing and allowed 2 seconds for a reply. The [current sender](battery.md) spaces probes further apart when idle. The receiver expires after 5 seconds of active input-stream silence or 65 seconds of parked silence. These are software deadlines. They require the corresponding process to be scheduled. A nonresponsive receiver in the test triggered local release before SSH shutdown. A frozen local grab owner requires separate supervision. Use `keyhopper --stop` to terminate the owner. The idle window is configurable from 1 to 60 seconds with `KEYHOPPER_IDLE_SECONDS`.
 
 ## Activation
 
