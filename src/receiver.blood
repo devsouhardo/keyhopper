@@ -144,19 +144,21 @@ fn replay(data: [u8], mut devices: Vec<Virtual>, source: str,
     at
 }
 
-fn stream(source: str, persistent: bool, mut devices: Vec<Virtual>) needs { Linux } fails { Error } {
+fn stream(source: str, persistent: bool, watch: i32, mut devices: Vec<Virtual>) needs { Linux } fails { Error } {
     let buf = std.bytes.Bytes.zeroed(131072)
     let start: u64 = 0
     let events = std.bytes.Bytes.zeroed(64 * 24)
     let pending = Vec.new<(u64, Description)>()
     let phase = Phase.Setup
-    send_all(1, if persistent { "KEYHOPPER 3\n" } else { "KEYHOPPER 2\n" })?
+    if watch < 0 { send_all(1, if persistent { "KEYHOPPER 3\n" } else { "KEYHOPPER 2\n" })? }
     while true {
         if persistent {
             // Bound stale input even if sshd stays alive after the sender vanishes.
             let timeout = if phase == .Sharing { 5000 } else { 65000 }
-            let ready = [0u8]
-            check(Linux.poll([0], mut ready, -1, 0, timeout) > 0, "session expired")?
+            let ready = [0u8; 2]
+            check(Linux.poll([0, watch], mut ready, -1, 0, timeout) > 0, "session expired")?
+            // Give a replacement priority over any delayed events on stdin.
+            if ready[1] != 0 { return }
         }
         let n = Linux.read(0, mut buf.slice_mut(start, start + 65536))
         check(n >= 0, "read failed")?
@@ -176,10 +178,24 @@ fn receive(args: Vec<str>) needs { Linux } fails { Error } {
     check(fd >= 0, "cannot open /dev/uinput for writing (see README permissions)")?
     Linux.close(fd)
     let source = if args.is_empty() { "remote" } else { args[0].clone() }
+    let handoff = args.len() > 1 && args[1] == "--handoff"
+    let watch: i32 = -1
+    let lease: i32 = -1
+    if handoff {
+        // Require confirmation before disturbing a live session. An abandoned
+        // SSH connection that finishes logging in late cannot take ownership.
+        send_all(1, "KEYHOPPER 4\n")?
+        let b = [0u8]
+        check(Linux.poll([0], mut b, -1, 0, 5000) > 0 &&
+              Linux.read(0, mut b) == 1 && b[0] == 76, "missing handoff request")?
+        lease = Linux.lease(source, mut watch)
+        check(lease >= 0, "cannot take ownership of receiver devices")?
+    }
+    defer { if lease >= 0 { Linux.close(watch); Linux.close(lease) } }
     let devices = Vec.new<Virtual>()
     for _ in 0..256 { devices.push(Virtual { fd: -1, held: Set.new<u16>(), contacts: Set.new<u32>() }) }
     defer cleanup(devices)
-    stream(source, args.len() > 1 && args[1] == "--persistent", mut devices)?
+    stream(source, handoff || (args.len() > 1 && args[1] == "--persistent"), watch, mut devices)?
 }
 
 test "v2 frame boundaries" {

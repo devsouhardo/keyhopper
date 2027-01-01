@@ -143,12 +143,12 @@ fn events(mut inputs: Vec<Input>, c: Connection, persistent: bool) -> bool needs
     loop {
         let waiting = !queue.is_empty()
         let now = Linux.now()
-        check(!waiting || now < deadline, "SSH stalled, stopped sharing")?
+        link_check(!waiting || now < deadline, "SSH stalled, stopped sharing")?
         let timeout = if waiting { ((deadline - now)/1000000 + 1).to_i32() } else { -1 }
         if persistent && !waiting {
             if now >= next {
-                check(!ping, "receiver heartbeat timed out")?
-                check(Linux.write(c.fd, "P") == 1, "SSH stalled during heartbeat")?
+                link_check(!ping, "receiver heartbeat timed out")?
+                link_check(Linux.write(c.fd, "P") == 1, "SSH stalled during heartbeat")?
                 ping = true
                 next = now + 2000000000
             }
@@ -163,7 +163,7 @@ fn events(mut inputs: Vec<Input>, c: Connection, persistent: bool) -> bool needs
         check(n >= 0, "input poll failed")?
         if ready[0] & 1 != 0 {
             let reply = [0u8]
-            check(ping && Linux.read(c.fd, mut reply) == 1 && reply[0] == 80, "lost connection to receiver")?
+            link_check(ping && Linux.read(c.fd, mut reply) == 1 && reply[0] == 80, "lost connection to receiver")?
             ping = false
             next = Linux.now() + 500000000
         }
@@ -180,26 +180,18 @@ fn events(mut inputs: Vec<Input>, c: Connection, persistent: bool) -> bool needs
         }
         if !queue.is_empty() {
             // Keep listening for the return chord even when SSH stops reading.
-            check(queue.len() <= 262144, "SSH backlog too large, stopped sharing")?
+            link_check(queue.len() <= 262144, "SSH backlog too large, stopped sharing")?
             if !waiting { deadline = Linux.now() + 250000000 }
             let wrote = Linux.write(c.fd, queue)
             if wrote == -2 { continue }
-            check(wrote > 0, "lost connection to receiver")?
+            link_check(wrote > 0, "lost connection to receiver")?
             queue.consume(wrote.to_u64())
         }
     }
 }
 
-// Each activation opens fresh evdev descriptors and releases them before parking.
-// A new SSH channel is required if the device capabilities or order changed.
-fn activate(host: str, mut inputs: Vec<Input>, c: Connection, persistent: bool)
+fn forward(host: str, mut inputs: Vec<Input>, c: Connection, persistent: bool)
         -> bool needs { Linux, std.sys.Stdio } fails { Error } {
-    if persistent {
-        send(c, "A")?
-        expect(c, "A")?
-    }
-    defer ungrab(inputs)
-    grab(inputs, c)?
     if persistent {
         for i in 0..inputs.len() {
             if inputs[i].slots {
@@ -222,10 +214,80 @@ fn activate(host: str, mut inputs: Vec<Input>, c: Connection, persistent: bool)
     events(mut inputs, c, persistent)?
 }
 
-priv fn share(host: str, pointers: bool, signals: i32, persistent: bool, stop: bool)
+// Keep the existing grab during a short transition. Consume, but never replay,
+// uncertain input. Honor the return chord even if it arrived during login.
+fn discard_gap(mut inputs: Vec<Input>, deadline: u64) needs { Linux } fails { Error } {
+    let buf = [0u8; 1536]
+    let discarded = std.bytes.Bytes.with_capacity(640)
+    for i in 0..inputs.len() {
+        while true {
+            check(Linux.now() < deadline, "handoff expired, control returned locally")?
+            let size = Linux.read(inputs[i].fd, mut buf)
+            if size == -2 { break }
+            check(size > 0, "input device disconnected")?
+            check(encode(mut inputs, i, buf[..size.to_u64()], mut discarded)?, "")?
+            discarded.clear()
+        }
+    }
+    for d in mut inputs { d.modifiers = 0 }
+    check(held_device(inputs)? < 0, "input held during handoff, control returned locally")?
+}
+
+// Return true only when device capabilities changed and need a fresh channel.
+priv fn session(host: str, pointers: bool, signals: i32, persistent: bool,
+                idle_secs: u64, routed: bool, backup: bool, mut grabbed: bool,
+                mut inputs: Vec<Input>, mut hello: std.bytes.Bytes)
+        -> bool needs { Linux, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Error } {
+    let budget: u64 = if !routed { 0 } else if !backup { 1200000000 }
+                      else if grabbed { 1500000000 } else { 5000000000 }
+    let setup = connect(host, signals, hello, persistent, routed, budget)?
+    let c = Connection { deadline: 0, ..setup }
+    let clean = false
+    defer { if clean { let _ = disconnect(c) } else { abort_ssh(c) } }
+    let arm = setup
+    while true {
+        if persistent {
+            send(arm, "A")?
+            expect(arm, "A")?
+        }
+        if grabbed {
+            discard_gap(mut inputs, arm.deadline)?
+        } else {
+            grabbed = true
+            grab(inputs, c)?
+        }
+        let ping = forward(host, mut inputs, c, persistent)?
+        ungrab(inputs)
+        grabbed = false
+        close_inputs(inputs)
+        inputs.clear()
+        notify("Your keyboard is back.", false)
+        if !persistent { clean = true; return false }
+        // Fence off all earlier events before parking. Never start another
+        // connection after a deliberate return to local control.
+        let reset = Connection { signals: -1, ..c }
+        send(reset, "S")?
+        expect(reset, if ping { "PS" } else { "S" })?
+        let ready = [0u8]
+        let n = Linux.poll([c.fd], mut ready, signals, 0, (idle_secs * 1000).to_i32())
+        if n != -3 { clean = true; return false }
+        let fresh = std.bytes.Bytes.new()
+        discover(pointers, true, mut inputs, mut fresh)?
+        if std.bytes.cmp(fresh, hello) != .Equal {
+            hello = move fresh
+            clean = true
+            return true
+        }
+        arm = Connection { deadline: if routed { Linux.now() + budget } else { 0 }, ..c }
+    }
+    false
+}
+
+priv fn share(host: str, fallback: str, pointers: bool, signals: i32, persistent: bool, stop: bool)
         needs { Linux, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Error } {
     let runtime = std.sys.Env.var("XDG_RUNTIME_DIR") ?? "/run/user/${Linux.uid()}"
-    let target = if persistent { "$pointers $host" } else { "" }
+    let routed = !fallback.is_empty()
+    let target = if routed { "$pointers $host\n$fallback" } else if persistent { "$pointers $host" } else { "" }
     let lock = Linux.toggle("${runtime}/keyhopper.lock", target, if stop { 1 } else { 0 })
     if lock == -2 { return }
     check(lock != -3, "another session owns input, run keyhopper --stop first")?
@@ -237,42 +299,48 @@ priv fn share(host: str, pointers: bool, signals: i32, persistent: bool, stop: b
     defer close_inputs(inputs)
     let hello = std.bytes.Bytes.new()
     discover(pointers, persistent, mut inputs, mut hello)?
+    let grabbed = false
+    defer { if grabbed { ungrab(inputs) } }
+    let backup = false
     while true {
-        let c = ssh(host, signals, persistent)?
-        defer { let _ = disconnect(c) }
-        handshake(c, hello, persistent)?
-        while true {
-            let ping = activate(host, mut inputs, c, persistent)?
-            close_inputs(inputs)
-            inputs.clear()
-            notify("Your keyboard is back.", false)
-            if !persistent { return }
-            // SSH is ordered. This acknowledgement fences off all earlier events
-            // and releases. Leave rapid toggle signals queued until it arrives.
-            let reset = Connection { signals: -1, ..c }
-            send(reset, "S")?
-            expect(reset, if ping { "PS" } else { "S" })?
-            let ready = [0u8]
-            let n = Linux.poll([c.fd], mut ready, signals, 0, (idle_secs * 1000).to_i32())
-            if n != -3 { return }
-            let fresh = std.bytes.Bytes.new()
-            discover(pointers, true, mut inputs, mut fresh)?
-            if std.bytes.cmp(fresh, hello) != .Equal {
-                hello = move fresh
-                break
+        let route = if backup { fallback } else { host }
+        let changed = try {
+            session(route, pointers, signals, persistent, idle_secs, routed, backup,
+                    mut grabbed, mut inputs, mut hello)?
+        } catch {
+            e => {
+                if !routed || backup || !e.transport || inputs.is_empty() { fail e }
+                std.sys.Stdio.eprintln("keyhopper: $host unavailable, trying $fallback")
+                backup = true
+                continue
             }
         }
+        if !changed { return }
+        backup = false
     }
 }
 
 fn sender(args: Vec<str>) needs { Linux, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Error } {
-    let usage = "Usage: keyhopper [--persistent] [--keyboard-only] HOST | --bench HOST | --stop\nRun again or press Super+Ctrl+K to stop. HOST defaults to KEYHOPPER_HOST.\nKEYHOPPER_SSH_OPTS adds SSH options. KEYHOPPER_REMOTE overrides the receiver command.\n"
+    let usage = "Usage: keyhopper [--persistent [--fallback HOST]] [--keyboard-only] HOST | --bench [--fallback HOST] HOST | --stop\nRun again or press Super+Ctrl+K to stop. HOST defaults to KEYHOPPER_HOST.\nKEYHOPPER_SSH_OPTS adds SSH options. KEYHOPPER_REMOTE overrides the receiver command.\n"
     let host = ""
+    let fallback = ""
+    let take_fallback = false
     let persistent = false
     let stop = false
     let benchmark = false
     let pointers = true
     for a in args {
+        if take_fallback {
+            check(!a.is_empty() && !a.starts_with("-"), usage)?
+            fallback = a.clone()
+            take_fallback = false
+            continue
+        }
+        if a == "--fallback" {
+            check(fallback.is_empty(), usage)?
+            take_fallback = true
+            continue
+        }
         if a == "-h" || a == "--help" { send_all(1, usage)?; return }
         if a == "--bench" { benchmark = true }
         else if a == "--persistent" { persistent = true }
@@ -283,12 +351,14 @@ fn sender(args: Vec<str>) needs { Linux, std.sys.Env, std.sys.Fs, std.sys.Stdio 
     }
     if host.is_empty() { host = std.sys.Env.var("KEYHOPPER_HOST") ?? "" }
     check(stop || (!host.is_empty() && !host.starts_with("-")), usage)?
+    check(!take_fallback && (fallback.is_empty() ||
+          (!stop && (persistent || benchmark) && host != fallback)), usage)?
     check(!benchmark || (!persistent && !stop), usage)?
     let signals = Linux.signals()
     check(signals >= 0, "cannot set up signal handling")?
     defer Linux.close(signals)
-    if benchmark { bench(host, signals)? }
-    else { share(host, pointers, signals, persistent, stop)? }
+    if benchmark { bench(host, fallback, signals)? }
+    else { share(host, fallback, pointers, signals, persistent, stop)? }
 }
 
 test "drops only keyboard repeats, keeps signed movement and frame boundaries" {

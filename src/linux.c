@@ -11,6 +11,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
+#include <sys/inotify.h>
+#include <sys/stat.h>
 #include <sys/signalfd.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
@@ -130,6 +133,45 @@ int kh_toggle(const char *path, size_t len, const char *target, size_t size, int
 done:
     close(fd);
     return result;
+}
+
+// The authenticated replacement requests cleanup, then waits for exclusive
+// ownership. Keep the lock until the previous uinput devices are destroyed.
+// The file is inside the user's private runtime directory and contains no input.
+int kh_lease(const char *name, size_t len, int *watch) {
+    if (!len || len > 128 || memchr(name, '/', len) || memchr(name, 0, len)) return -1;
+    const char *dir = getenv("XDG_RUNTIME_DIR");
+    char path[4096], runtime[64];
+    if (!dir || !*dir) {
+        snprintf(runtime, sizeof runtime, "/run/user/%u", getuid());
+        dir = runtime;
+    }
+    struct stat st;
+    if (stat(dir, &st) || !S_ISDIR(st.st_mode) || st.st_uid != getuid() ||
+        (st.st_mode & 0022)) return -1;
+    if (snprintf(path, sizeof path, "%s/keyhopper-recv-%.*s.lock", dir, (int)len, name)
+        >= (int)sizeof path) return -1;
+    int fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0600);
+    if (fd < 0) return -1;
+    int events = -1;
+    if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_uid != getuid() ||
+        st.st_nlink != 1) goto fail;
+    uint64_t until = kh_now() + 350000000;
+    while (flock(fd, LOCK_EX | LOCK_NB)) {
+        if (errno != EWOULDBLOCK || kh_now() >= until) goto fail;
+        // Repeat in case the owner was still installing its watch.
+        if (pwrite(fd, "S", 1, 0) != 1) goto fail;
+        usleep(10000);
+    }
+    events = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+    if (events < 0 || inotify_add_watch(events, path, IN_MODIFY | IN_DELETE_SELF | IN_MOVE_SELF) < 0)
+        goto fail;
+    *watch = events;
+    return fd;
+fail:
+    if (events >= 0) close(events);
+    close(fd);
+    return -1;
 }
 
 int kh_signals(void) {

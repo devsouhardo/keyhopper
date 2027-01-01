@@ -17,6 +17,7 @@ extern service Linux {
     fn create(fd: i32, name: [u8], id: [u16]) -> i32 = "kh_create"
     fn destroy(fd: i32) = "kh_destroy"
     fn toggle(path: [u8], target: [u8], stop: i32) -> i32 = "kh_toggle"
+    fn lease(source: [u8], mut watch: i32) -> i32 = "kh_lease"
     fn signals() -> i32 = "kh_signals"
     fn poll(fds: [i32], mut ready: [u8], signals: i32, writing: i32, timeout: i32) -> i32 = "kh_poll"
     fn spawn(args: [u8], connected: i32, mut pid: i32) -> i32 = "kh_spawn"
@@ -24,7 +25,11 @@ extern service Linux {
     fn wait(pid: i32, force: i32) -> i32 = "kh_wait"
 }
 
-struct Error { message: str }
+struct Error { message: str, transport: bool = false }
+
+fn link_check(ok: bool, message: str) fails { Error } {
+    if !ok { fail Error { message: message.clone(), transport: true } }
+}
 
 fn check(ok: bool, message: str) fails { Error } {
     if !ok { fail Error { message: message.clone() } }

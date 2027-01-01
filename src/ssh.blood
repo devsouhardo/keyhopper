@@ -54,7 +54,7 @@ fn notify(msg: str, critical: bool) needs { Linux, std.sys.Stdio } {
 }
 
 @derive(Copy)
-struct Connection { fd: i32, pid: i32, signals: i32 }
+struct Connection { fd: i32, pid: i32, signals: i32, deadline: u64 = 0 }
 
 fn disconnect(c: Connection) -> bool needs { Linux } {
     Linux.close(c.fd)
@@ -68,14 +68,15 @@ fn disconnect(c: Connection) -> bool needs { Linux } {
     false
 }
 
-fn ssh(host: str, signals: i32, persistent: bool) -> Connection needs { Linux, std.sys.Env } fails { Error } {
+priv fn ssh(host: str, signals: i32, persistent: bool, routed: bool) -> Connection needs { Linux, std.sys.Env } fails { Error } {
     let cmd = std.bytes.Bytes.new()
     options(mut cmd, "ssh -T -o BatchMode=yes -o ConnectTimeout=5 -o IPQoS=lowdelay -o ServerAliveInterval=3 -o ServerAliveCountMax=2")?
+    if routed { options(mut cmd, "-o StrictHostKeyChecking=yes")? }
     options(mut cmd, std.sys.Env.var("KEYHOPPER_SSH_OPTS") ?? "")?
     arg(mut cmd, host)
     let remote = std.sys.Env.var("KEYHOPPER_REMOTE") ?? "~/.local/bin/keyhopper-recv"
     let name = (std.sys.Env.hostname() ?? "remote").replace("'", "'\\''")
-    let mode = if persistent { " --persistent" } else { "" }
+    let mode = if persistent && routed { " --handoff" } else if persistent { " --persistent" } else { "" }
     arg(mut cmd, "$remote '$name'$mode")
     let pid: i32 = 0
     let fd = Linux.spawn(cmd, 1, mut pid)
@@ -85,12 +86,13 @@ fn ssh(host: str, signals: i32, persistent: bool) -> Connection needs { Linux, s
 
 fn wait_io(c: Connection, write: bool, deadline: u64) needs { Linux } fails { Error } {
     let now = Linux.now()
-    check(now < deadline, "SSH response timed out")?
+    let until = if c.deadline != 0 && c.deadline < deadline { c.deadline } else { deadline }
+    link_check(now < until, "SSH response timed out")?
     let ready = [0u8]
     let n = Linux.poll([c.fd], mut ready, c.signals, if write { 1 } else { 0 },
-                       ((deadline - now) / 1000000 + 1).to_i32())
+                       ((until - now) / 1000000 + 1).to_i32())
     check(n > -2, "")?
-    check(n > 0, "SSH response timed out")?
+    link_check(n > 0, "SSH response timed out")?
 }
 
 fn send(c: Connection, data: [u8]) needs { Linux } fails { Error } {
@@ -99,7 +101,7 @@ fn send(c: Connection, data: [u8]) needs { Linux } fails { Error } {
     while at < data.len() {
         let n = Linux.write(c.fd, data[at..])
         if n == -2 { wait_io(c, true, deadline)?; continue }
-        check(n > 0, "SSH write failed")?
+        link_check(n > 0, "SSH write failed")?
         at += n.to_u64()
     }
 }
@@ -111,19 +113,36 @@ fn expect(c: Connection, expected: str) needs { Linux } fails { Error } {
     while at < expected.len() {
         let n = Linux.read(c.fd, mut buf[..expected.len()-at])
         if n == -2 { wait_io(c, false, deadline)?; continue }
-        check(n > 0, "SSH connection closed by receiver")?
+        link_check(n > 0, "SSH connection closed by receiver")?
         for i in 0..n.to_u64() {
-            check(buf[i] == expected.byte(at), "unexpected receiver reply, check both versions")?
+            link_check(buf[i] == expected.byte(at), "unexpected receiver reply, check both versions")?
             at += 1
         }
     }
 }
 
-fn handshake(c: Connection, devices: [u8], persistent: bool) needs { Linux } fails { Error } {
-    expect(c, if persistent { "KEYHOPPER 3\n" } else { "KEYHOPPER 2\n" })?
-    send(c, devices)?
-    send(c, "R")?
-    expect(c, "READY\n")?
+// Bound the whole negotiation, including a server that accepts TCP but never
+// sends a greeting. Reap abandoned SSH processes before trying the next route.
+priv fn connect(host: str, signals: i32, devices: [u8], persistent: bool, routed: bool, budget: u64)
+        -> Connection needs { Linux, std.sys.Env } fails { Error } {
+    let c = ssh(host, signals, persistent, routed)?
+    errdefer abort_ssh(c)
+    let setup = Connection { deadline: if budget == 0 { 0 } else { Linux.now() + budget }, ..c }
+    if routed && persistent {
+        expect(setup, "KEYHOPPER 4\n")?
+        send(setup, "L")?
+    } else {
+        expect(setup, if persistent { "KEYHOPPER 3\n" } else { "KEYHOPPER 2\n" })?
+    }
+    send(setup, devices)?
+    send(setup, "R")?
+    expect(setup, "READY\n")?
+    setup
+}
+
+fn abort_ssh(c: Connection) needs { Linux } {
+    Linux.close(c.fd)
+    let _ = Linux.wait(c.pid, 1)
 }
 
 fn ms(ns: u64) -> str {
@@ -133,13 +152,24 @@ fn ms(ns: u64) -> str {
     if decimal < 10 { "${whole}.0$decimal" } else { "${whole}.$decimal" }
 }
 
-fn bench(host: str, signals: i32) needs { Linux, std.sys.Env } fails { Error } {
+fn bench(host: str, fallback: str, signals: i32) needs { Linux, std.sys.Env, std.sys.Stdio } fails { Error } {
     let start = Linux.now()
-    let c = ssh(host, signals, false)?
+    let routed = !fallback.is_empty()
+    let selected = host.clone()
+    let setup_conn = try {
+        connect(host, signals, [], false, routed, if routed { 1200000000 } else { 0 })?
+    } catch {
+        e => {
+            if !routed || !e.transport { fail e }
+            selected = fallback.clone()
+            connect(fallback, signals, [], false, true, 5000000000)?
+        }
+    }
+    let c = Connection { deadline: 0, ..setup_conn }
+    if routed { std.sys.Stdio.eprintln("keyhopper: connected via $selected") }
     let times = Vec.new<u64>()
     let setup: u64 = 0
     try {
-        handshake(c, [], false)?
         setup = Linux.now() - start
         for _ in 0..300 {
             let before = Linux.now()
