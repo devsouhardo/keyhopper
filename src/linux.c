@@ -16,6 +16,7 @@
 #include <sys/stat.h>
 #include <sys/signalfd.h>
 #include <sys/socket.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -260,6 +261,15 @@ done:
 }
 
 void kh_no_sigpipe(void) { signal(SIGPIPE, SIG_IGN); }
+int kh_pidfd(int pid) {
+#ifdef SYS_pidfd_open
+    return syscall(SYS_pidfd_open, pid, 0);
+#else
+    (void)pid;
+    return -1;
+#endif
+}
+
 int kh_wait(int pid, int force) {
     int status;
     if (force) kill(pid, SIGKILL);

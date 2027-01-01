@@ -22,6 +22,7 @@ extern service Linux {
     fn poll(fds: [i32], mut ready: [u8], signals: i32, writing: i32, timeout: i32) -> i32 = "kh_poll"
     fn spawn(args: [u8], connected: i32, mut pid: i32) -> i32 = "kh_spawn"
     fn no_sigpipe() = "kh_no_sigpipe"
+    fn pidfd(pid: i32) -> i32 = "kh_pidfd"
     fn wait(pid: i32, force: i32) -> i32 = "kh_wait"
 }
 

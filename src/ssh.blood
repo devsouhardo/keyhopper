@@ -58,11 +58,21 @@ struct Connection { fd: i32, pid: i32, signals: i32, deadline: u64 = 0 }
 
 fn disconnect(c: Connection) -> bool needs { Linux } {
     Linux.close(c.fd)
-    let deadline = Linux.now() + 2000000000
-    while Linux.now() < deadline {
+    // Sleep until SSH exits. Retain a bounded wait on older kernels.
+    let child = Linux.pidfd(c.pid)
+    if child >= 0 {
+        defer Linux.close(child)
+        let ready = [0u8]
+        let _ = Linux.poll([child], mut ready, -1, 0, 2000)
         let status = Linux.wait(c.pid, 0)
         if status != 0 { return status > 0 }
-        Linux.sleep(1000)
+    } else {
+        let deadline = Linux.now() + 2000000000
+        while Linux.now() < deadline {
+            let status = Linux.wait(c.pid, 0)
+            if status != 0 { return status > 0 }
+            Linux.sleep(20000)
+        }
     }
     let _ = Linux.wait(c.pid, 1)
     false
@@ -70,7 +80,10 @@ fn disconnect(c: Connection) -> bool needs { Linux } {
 
 priv fn ssh(host: str, signals: i32, persistent: bool, routed: bool) -> Connection needs { Linux, std.sys.Env } fails { Error } {
     let cmd = std.bytes.Bytes.new()
-    options(mut cmd, "ssh -T -o BatchMode=yes -o ConnectTimeout=5 -o IPQoS=lowdelay -o ServerAliveInterval=3 -o ServerAliveCountMax=2")?
+    options(mut cmd, "ssh -T -o BatchMode=yes -o ConnectTimeout=5 -o IPQoS=lowdelay")?
+    // Persistent sessions have their own heartbeat and a bounded idle
+    // lifetime. Leave SSH keepalives to the user's config while parked.
+    if !persistent { options(mut cmd, "-o ServerAliveInterval=3 -o ServerAliveCountMax=2")? }
     if routed { options(mut cmd, "-o StrictHostKeyChecking=yes")? }
     options(mut cmd, std.sys.Env.var("KEYHOPPER_SSH_OPTS") ?? "")?
     arg(mut cmd, host)

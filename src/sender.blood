@@ -71,7 +71,7 @@ fn grab(inputs: Vec<Input>, c: Connection) needs { Linux } fails { Error } {
         check(now < deadline, "a key, button or finger stayed down, not switching")?
         let ready = [0u8; 2]
         let timeout = ((deadline - now) / 1000000 + 1).to_i32()
-        let n = Linux.poll([c.fd, fd], mut ready, c.signals, 0, if timeout < 5 { timeout } else { 5 })
+        let n = Linux.poll([c.fd, fd], mut ready, c.signals, 0, if timeout < 100 { timeout } else { 100 })
         check(n > -2, "")?
         check(n >= 0 && ready[0] == 0, "connection lost before grab")?
         if ready[1] != 0 {
@@ -130,6 +130,13 @@ fn encode(mut inputs: Vec<Input>, idx: u64, data: [u8], mut out: std.bytes.Bytes
     true
 }
 
+// All times are relative to the last acknowledgement. Active reports can
+// carry the next probe in the same write. During quiet periods only the 2 s timer
+// wakes us. Both paths share the same 2.5 s failure detection budget.
+fn probe_due(elapsed: u64, has_input: bool) -> bool {
+    elapsed >= 2000000000 || (has_input && elapsed >= 500000000)
+}
+
 fn events(mut inputs: Vec<Input>, c: Connection, persistent: bool) -> bool needs { Linux } fails { Error } {
     let fds = Vec.new<i32>()
     fds.push(c.fd)
@@ -139,20 +146,18 @@ fn events(mut inputs: Vec<Input>, c: Connection, persistent: bool) -> bool needs
     let queue = std.bytes.Bytes.with_capacity(4096)
     let deadline: u64 = 0
     let ping = false
-    let next = Linux.now() + 500000000
+    let acknowledged = Linux.now()
     loop {
         let waiting = !queue.is_empty()
         let now = Linux.now()
         link_check(!waiting || now < deadline, "SSH stalled, stopped sharing")?
         let timeout = if waiting { ((deadline - now)/1000000 + 1).to_i32() } else { -1 }
-        if persistent && !waiting {
-            if now >= next {
-                link_check(!ping, "receiver heartbeat timed out")?
-                link_check(Linux.write(c.fd, "P") == 1, "SSH stalled during heartbeat")?
-                ping = true
-                next = now + 2000000000
-            }
-            timeout = ((next - now)/1000000 + 1).to_i32()
+        if persistent {
+            let expires = acknowledged + 2500000000
+            link_check(now < expires, "receiver heartbeat timed out")?
+            let next = if ping || waiting { expires } else { acknowledged + 2000000000 }
+            let delay = if next <= now { 0 } else { ((next - now)/1000000 + 1).to_i32() }
+            if timeout < 0 || delay < timeout { timeout = delay }
         }
         let n = Linux.poll(fds, mut ready.view_of_mut(), c.signals, if waiting { 1 } else { 0 }, timeout)
         if n == -2 { fail Error { message: "" } }
@@ -165,7 +170,7 @@ fn events(mut inputs: Vec<Input>, c: Connection, persistent: bool) -> bool needs
             let reply = [0u8]
             link_check(ping && Linux.read(c.fd, mut reply) == 1 && reply[0] == 80, "lost connection to receiver")?
             ping = false
-            next = Linux.now() + 500000000
+            acknowledged = Linux.now()
         }
         for i in 0..inputs.len() {
             if ready[i+1] == 0 { continue }
@@ -178,10 +183,17 @@ fn events(mut inputs: Vec<Input>, c: Connection, persistent: bool) -> bool needs
                 return ping
             }
         }
+        let sending = Linux.now()
+        if persistent && !ping && !waiting && probe_due(sending - acknowledged, !queue.is_empty()) {
+            // Append after input so the receiver flushes the whole batch
+            // before acknowledging. Never delay an event to fill a packet.
+            queue.push_byte(80)
+            ping = true
+        }
         if !queue.is_empty() {
             // Keep listening for the return chord even when SSH stops reading.
             link_check(queue.len() <= 262144, "SSH backlog too large, stopped sharing")?
-            if !waiting { deadline = Linux.now() + 250000000 }
+            if !waiting { deadline = sending + 250000000 }
             let wrote = Linux.write(c.fd, queue)
             if wrote == -2 { continue }
             link_check(wrote > 0, "lost connection to receiver")?
@@ -404,4 +416,11 @@ test "one keyboard releasing Ctrl cannot clear another keyboard's Ctrl" {
     data.put_u32_le(20, 1)
     assert !encode(mut inputs, 1, data, mut out)?
     assert out.len() == 0
+}
+
+test "quiet heartbeat backs off and active checks piggyback on input" {
+    assert !probe_due(499999999, true)
+    assert probe_due(500000000, true)
+    assert !probe_due(1999999999, false)
+    assert probe_due(2000000000, false)
 }

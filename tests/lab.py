@@ -260,16 +260,23 @@ def held_shortcut():
 
 
 def persistent_tests():
+    import power
     cmd = [BUILD / "keyhopper", "--persistent"]
     env = dict(environment(BUILD), KEYHOPPER_IDLE_SECONDS="1")
     (D/"grabs").write_text("")
     with running(cmd, env=env) as p:
         wait_grab(p, 1, 2)
-        time.sleep(.65)  # cross a heartbeat
+        # An idle pause should not require a standalone 500 ms probe.
+        # The first subsequent report carries P in the same SSH write.
+        time.sleep(.1)
+        writes = power.sample(p.pid)[1]
+        time.sleep(.6)
+        assert power.sample(p.pid)[1] == writes
         contact = native(3, 47, 2) + native(3, 57, 17) + SYN
         for fd, frame in [(KEYS, DOWN), (PAD, contact)]:
             os.write(fd, frame)
             assert exact(OUT, len(frame)) == frame
+        assert power.sample(p.pid)[1] == writes + 2
         os.write(KEYS, ESCAPE)
         wait_grab(p, 0, 2)
         released = UP + native(3, 47, 2) + native(3, 57, -1) + SYN
