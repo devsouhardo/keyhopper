@@ -35,3 +35,7 @@ benchmark-delay: all
 .PHONY: benchmark-input
 benchmark-input: all
 	python3 tests/lab.py --input --delay
+
+.PHONY: benchmark-power
+benchmark-power: all
+	python3 tests/lab.py --power

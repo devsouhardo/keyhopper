@@ -51,6 +51,7 @@ def sandbox(benchmark):
                 "--setenv", "KH_GRABS", d / "grabs",
                 "--", sys.executable, "-u", Path(__file__).resolve(), "--inside", tmp,
                 *(["--benchmark"] if benchmark else []),
+                *(["--power"] if "--power" in sys.argv else []),
                 *(["--input"] if "--input" in sys.argv else []),
                 *(["--transports"] if "--transports" in sys.argv else [])], check=True, timeout=180)
 
@@ -367,6 +368,9 @@ if __name__ == "__main__":
             import latency
             MOUSE = os.open("/dev/input/event2", os.O_RDWR | os.O_NONBLOCK)
             latency.run(sys.modules[__name__])
+        elif "--power" in sys.argv:
+            import power
+            power.run(sys.modules[__name__])
         elif "--transports" in sys.argv:
             import transports
             transports.run(sys.modules[__name__])
