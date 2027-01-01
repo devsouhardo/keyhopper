@@ -311,6 +311,8 @@ def persistent_tests():
 
 
 def run_tests():
+    import fallback
+    fallback.run(sys.modules[__name__])
     held_shortcut()
     print("held shortcut release and cancellation passed")
     persistent_tests()
