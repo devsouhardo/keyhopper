@@ -26,6 +26,10 @@ test-native:
 	$(CC) -std=gnu11 -Wall -o build/posix-test tests/posix.c $(FRAMEWORKS)
 	build/input-test
 	build/posix-test
+ifneq ($(FRAMEWORKS),)
+	$(CC) -std=gnu11 -Wall -o build/macos-test tests/macos.c $(FRAMEWORKS)
+	build/macos-test
+endif
 
 test: all check test-native
 	python3 tests/lab.py
@@ -34,7 +38,7 @@ benchmark: all
 	python3 tests/lab.py --benchmark
 
 clean:
-	rm -f build/keyhopper build/keyhopper-recv build/input-test build/posix-test
+	rm -f build/keyhopper build/keyhopper-recv build/input-test build/posix-test build/macos-test
 
 .PHONY: benchmark-transports
 benchmark-transports: all

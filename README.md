@@ -66,9 +66,9 @@ keyhopper --bench my-desktop
 
 ## macOS and Windows
 
-These backends are new. The Windows one has been tested under Wine and the
-macOS one has not been run on a Mac yet, so expect rough edges. The latency
-and battery figures on this page come from Linux.
+These backends are new. Automated tests cover both on real macOS and Windows
+systems, but full sessions between machines have had little use, so expect
+rough edges. The latency and battery figures on this page come from Linux.
 
 Both use the same protocol, heartbeat and idle behavior as Linux. Input is
 captured only while sharing. When control is local, the event tap or hooks are
