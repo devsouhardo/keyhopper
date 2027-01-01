@@ -1,0 +1,72 @@
+namespace keyhopper
+
+extern service Linux {
+    fn now() -> u64 = "kh_now"
+    fn sleep(us: u32) = "kh_sleep"
+    fn uid() -> u32 = "kh_uid"
+    fn close(fd: i32) = "kh_close"
+    fn read(fd: i32, mut data: [u8]) -> i32 = "kh_read"
+    fn write(fd: i32, data: [u8]) -> i32 = "kh_write"
+    fn event(name: [u8]) -> i32 = "kh_event"
+    fn query(fd: i32, kind: i32, mut data: [u8]) -> i32 = "kh_query"
+    fn axis(fd: i32, code: u16, mut values: [i32]) -> i32 = "kh_axis"
+    fn grab(fd: i32, on: i32) -> i32 = "kh_grab"
+    fn uinput() -> i32 = "kh_uinput"
+    fn bit(fd: i32, kind: i32, code: u16) -> i32 = "kh_bit"
+    fn set_axis(fd: i32, code: u16, values: [i32]) -> i32 = "kh_set_axis"
+    fn create(fd: i32, name: [u8], id: [u16]) -> i32 = "kh_create"
+    fn destroy(fd: i32) = "kh_destroy"
+    fn toggle(path: [u8], target: [u8], stop: i32) -> i32 = "kh_toggle"
+    fn lease(source: [u8], mut watch: i32) -> i32 = "kh_lease"
+    fn signals() -> i32 = "kh_signals"
+    fn poll(fds: [i32], mut ready: [u8], signals: i32, writing: i32, timeout: i32) -> i32 = "kh_poll"
+    fn spawn(args: [u8], connected: i32, mut pid: i32) -> i32 = "kh_spawn"
+    fn no_sigpipe() = "kh_no_sigpipe"
+    fn pidfd(pid: i32) -> i32 = "kh_pidfd"
+    fn wait(pid: i32, force: i32) -> i32 = "kh_wait"
+}
+
+struct Error { message: str, transport: bool = false }
+
+fn link_check(ok: bool, message: str) fails { Error } {
+    if !ok { fail Error { message: message.clone(), transport: true } }
+}
+
+fn check(ok: bool, message: str) fails { Error } {
+    if !ok { fail Error { message: message.clone() } }
+}
+
+fn send_all(fd: i32, data: [u8]) needs { Linux } fails { Error } {
+    let at: u64 = 0
+    while at < data.len() {
+        let n = Linux.write(fd, data[at..])
+        check(n > 0, "write failed")?
+        at += n.to_u64()
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, Linux } {
+        Linux.no_sigpipe()
+        let args = std.os.args()
+        let exe = std.sys.Env.arg0_bytes() ?? std.bytes.Bytes.new()
+        let receiver = std.text.from_utf8_lossy(exe).ends_with("keyhopper-recv")
+        try {
+            if receiver {
+                receive(args)?
+            } else {
+                sender(args)?
+            }
+            0
+        } catch {
+            Error { message } => {
+                if !message.is_empty() {
+                    if receiver { std.sys.Stdio.eprintln("keyhopper-recv: $message") }
+                    else { notify(message, true) }
+                    return 1
+                }
+                0
+            }
+        }
+    }
+}

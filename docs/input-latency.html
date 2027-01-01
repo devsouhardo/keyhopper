@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Keyhopper input latency</title>
+<style>
+:root{color-scheme:light dark;--ink:var(--foreground,CanvasText);--soft:color-mix(in srgb,var(--ink) 73%,transparent);--rule:color-mix(in srgb,var(--ink) 15%,transparent);--old:var(--chart-2,SteelBlue);--new:var(--chart-1,DarkCyan)}
+*{box-sizing:border-box}
+body{margin:0;color:var(--ink);font:14px/1.45 var(--font-sans,system-ui,sans-serif);font-variant-numeric:tabular-nums}
+main{max-width:790px;margin:auto}
+section+section{border-top:1px solid var(--rule);margin-top:16px;padding-top:16px}
+h2{font-size:16px;letter-spacing:-.015em;font-weight:620;margin:0}
+small,footer{font-size:12px;color:var(--soft)}
+header,.controls{display:flex;justify-content:space-between;gap:6px 12px;align-items:center;flex-wrap:wrap}
+.pair{display:grid;grid-template-columns:105px 1fr 84px;gap:6px 12px;align-items:center;margin:10px 0 4px;font-size:13px}
+.track{height:12px;background:color-mix(in srgb,var(--ink) 5%,transparent);border-radius:3px}
+.fill{height:12px;background:var(--old);border-radius:3px}
+.fill.current{background:var(--new)}
+.value{text-align:right;font-weight:550}
+.tag{font-size:12px;color:var(--soft)}
+select{font:inherit;font-size:13px;color:var(--ink);border:1px solid var(--rule);background:var(--card,Canvas);padding:5px 7px;border-radius:6px}
+.controls{justify-content:flex-start;margin-top:10px}
+table{border-collapse:collapse;width:100%;margin:9px 0;font-size:13px}
+th,td{text-align:right;padding:7px 0;border-bottom:1px solid var(--rule)}
+th{font-size:12px;color:var(--soft);font-weight:450}
+th:first-child,td:first-child{text-align:left}
+footer{margin-top:10px}
+@media(max-width:475px){.pair{grid-template-columns:87px 1fr 67px;gap:7px;font-size:12px}select{font-size:16px;min-height:42px}table{font-size:12px}th{font-size:11px}.count{display:none}}
+</style>
+</head>
+<body>
+<main>
+<section>
+<header><h2>Desktop refresh interval</h2><span class="tag">Saved on DP-1 · 1920 × 1080</span></header>
+<div class="pair" id="screen"></div>
+<small>Time between refreshes. Actual input-to-screen latency was not measured.</small>
+</section>
+<section>
+<header><h2>Time from shortcut release to capture</h2><span id="reduction" class="tag"></span></header>
+<div class="pair" id="switch"></div>
+<small>Median of 200 switches per build, with the remote session already ready.</small>
+</section>
+<section>
+<header><h2>Active input over SSH</h2><span class="tag">Synthetic devices · milliseconds</span></header>
+<div class="controls">
+<select id="path" aria-label="Network delay"><option value="netem">1 ms each way</option><option value="local">Loopback</option></select>
+<select id="stat" aria-label="Statistic"><option value="0">Median</option><option value="1">95th percentile</option><option value="2">99th percentile</option><option value="3">Maximum</option></select>
+</div>
+<table aria-live="polite">
+<thead><tr><th>Input</th><th class="count">Per build</th><th>Before</th><th>After</th><th>Change</th></tr></thead>
+<tbody id="readings"></tbody></table>
+<small>Each key or button press and release counts separately. The 1 kHz stream mixes keys, clicks and movement. The 8 kHz test sends movement alone. The worst key sample rose from 1.16 to 5.87 ms in the delayed run.</small>
+</section>
+<section>
+<header><h2>Live network round trip</h2><span class="tag">1,000 pings per route · median</span></header>
+<div class="pair" id="network"></div>
+<footer>Desktop to laptop and back. The slowest 1% started near 22 ms on both routes.</footer>
+</section>
+</main>
+<script>
+const samples = {"netem":{"key":[2400,[1054.752,1076.042,1101.953,1164.263],[1054.872,1073.092,1088.802,5870.458]],"motion-1000":[19200,[1055.042,1077.183,1100.743,2280.397],[1054.682,1073.402,1088.213,6002.209]],"click":[2400,[1054.662,1077.653,1105.272,2148.445],[1054.522,1072.122,1088.922,3904.685]],"motion-8000":[64000,[1045.642,1059.852,1074.382,1751.2],[1045.002,1058.413,1071.582,3046.715]],"release-to-grab":[200,[2542.129,4886.447,5036.888,5082.459],[56.96,79.111,91.891,120.841]]},"local":{"key":[1200,[54.0,72.671,84.081,122.502],[54.411,75.061,95.001,4493.202]],"motion-1000":[9600,[53.461,69.77,79.171,259.233],[54.281,72.05,85.391,7855.971]],"click":[1200,[53.691,70.29,80.791,175.082],[54.421,73.45,86.271,4763.515]],"motion-8000":[32000,[43.32,57.561,80.791,1007.321],[42.741,56.301,67.13,1088.542]],"release-to-grab":[100,[2569.71,4862.296,5040.569,5055.179],[55.091,70.141,93.791,101.632]]}}
+const el = id => document.getElementById(id)
+function pair(id, labels, values, decimals) {
+  const root = el(id)
+  const scale = Math.max(...values)
+  values.forEach((v,i)=>{
+    const label=document.createElement("span"),track=document.createElement("div"),fill=document.createElement("div"),time=document.createElement("span")
+    label.textContent=labels[i]
+    time.textContent=v.toFixed(decimals)+" ms"
+    time.className="value"
+    track.className="track"
+    fill.className="fill"+(i?" current":"")
+    fill.style.width=(100*v/scale)+"%"
+    track.append(fill)
+    root.append(label,track,time)
+  })
+}
+pair("screen",["60 Hz","143.61 Hz"],[1000/60,1000/143.614],2)
+pair("network",["Tailscale","LAN"],[2.27,1.4],2)
+const sw=samples.netem["release-to-grab"]
+pair("switch",["Before","After"],[sw[1][0]/1000,sw[2][0]/1000],3)
+el("reduction").textContent=(100*(1-sw[2][0]/sw[1][0])).toFixed(1)+"% less waiting"
+function draw() {
+  const rows=samples[el("path").value], k=Number(el("stat").value)
+  const body=el("readings")
+  body.replaceChildren()
+  for(const [name, label] of [["key","Key"],["click","Click"],["motion-1000","Motion · 1 kHz"],["motion-8000","Motion · 8 kHz"]]) {
+    const [n,a,b]=rows[name], delta=(b[k]-a[k])/1000
+    const row=body.insertRow()
+    row.insertCell().textContent=label
+    const count=row.insertCell()
+    count.className="count"
+    count.textContent=n.toLocaleString("en-US")
+    for(const x of [a[k],b[k]]) row.insertCell().textContent=(x/1000).toFixed(3)
+    row.insertCell().textContent=Math.abs(delta)<.0005?"<0.001":(delta>0?"+":"−")+Math.abs(delta).toFixed(3)
+  }
+}
+el("path").onchange=el("stat").onchange=draw
+draw()
+</script>
+</body>
+</html>
