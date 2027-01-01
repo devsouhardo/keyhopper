@@ -29,7 +29,7 @@ compositor, at the Linux input layer.
 - **Every key.** Super, media keys and compositor shortcuts all work. The receiver uses its own keyboard layout.
 - **Real touchpad.** The receiver gets a copy of your touchpad, so tap-to-click, two-finger scroll and gestures
   work and follow the receiver's own touchpad settings. Mice work too.
-- **Fails safe.** If the connection drops, the sender lets go of the keyboard; the receiver releases any keys still held.
+- **Recovery.** The receiver releases held keys on disconnect. The sender returns control locally if no alternate route succeeds.
 
 ## Install
 
@@ -80,13 +80,47 @@ process stays running, so use a second terminal when testing without a hotkey.
 - Use `keyhopper --stop` to close an active or idle session immediately.
 - The original SSH options and destination remain in effect. Stop first to
   change host, credentials, receiver command or pointer mode.
-- A changed device description triggers a new connection. A disconnected
-  session stays local until you invoke the command again.
-- The receiver must support protocol v3. The default one-shot command retains
-  v2 support. A version mismatch aborts before any input is grabbed.
+- A changed device description triggers a new connection. Without a fallback,
+  a disconnected session stays local until you invoke the command again.
+- Regular persistent sessions use protocol v3. One-shot sessions use v2.
+  Update both endpoints before enabling automatic fallback (v4).
 
 See the [session and transport benchmarks](docs/sessions.md) for cold starts,
 repeat activations and the experimental mutual TLS comparison.
+
+## Automatic LAN and Tailscale fallback
+
+Configure two SSH aliases for **the same machine and user**. The example
+uses `desktop-lan` for a local address and `desktop-tail` for the desktop's
+Tailscale name. Verify both SSH host keys before use. If the LAN IP can
+change, set its [HostKeyAlias](https://man.openbsd.org/ssh_config#HostKeyAlias)
+to the desktop's existing verified identity. Keyhopper requires strict SSH
+host key checking on both routes. You choose which aliases belong together.
+
+```sh
+keyhopper --bench desktop-lan --fallback desktop-tail
+keyhopper --persistent desktop-lan --fallback desktop-tail
+```
+
+Use the second command for your usual toggle shortcut. The benchmark reports
+which route answered without capturing input or creating virtual devices.
+
+- A new session tries LAN first. A failed connection, a failed host key
+  check or a silent primary triggers one attempt over Tailscale. The primary
+  setup budget is 1.2 seconds. Initial fallback setup gets up to 5 seconds.
+- A live session keeps the selected route, including during the 60-second
+  idle window. If the parked LAN connection fails to resume, the same toggle
+  tries Tailscale. To retry LAN immediately, run `keyhopper --stop` and toggle
+  again. Fallback does not rewrite the LAN address or firewall.
+- If LAN drops while sharing, the sender detects the failure by I/O or
+  heartbeat and keeps the grab for a short handoff (up to 1.5 seconds of
+  backup setup). Reports from the gap are discarded. Release held keys,
+  buttons and contacts before the handoff completes. If input remains held,
+  the backup fails, or you cancel, control returns locally.
+- Both routes must reach the same desktop runtime directory. Routed receivers
+  use a per-sender-hostname lock there. A replacement requests cleanup and
+  waits for the previous receiver to release its devices. Give different
+  sender machines distinct hostnames.
 
 ## Bind a hotkey
 
@@ -229,11 +263,10 @@ For edge switching or clipboard sharing, look at
    exclusive grab (`EVIOCGRAB`) so its own compositor stops seeing them.
 4. Every input event is forwarded as is, 10 bytes each, batched per read.
    Keyboard autorepeat is dropped; the receiver repeats keys on its own.
-5. On Super + Ctrl + K, a second launch, or a dropped connection, the sender
-   releases the grab before waiting for SSH to exit. The receiver releases
-   held keys and buttons and removes the virtual devices on EOF. If an input
-   queue overflows or SSH writes remain blocked, sharing stops to avoid
-   replaying stale input.
+5. Super + Ctrl + K or a second launch returns control locally. The receiver
+   releases held inputs when parking and removes virtual devices on exit.
+   A transport failure can trigger the configured alternate route. An input
+   queue overflow always stops sharing to avoid replaying stale input.
 
 ## License
 
