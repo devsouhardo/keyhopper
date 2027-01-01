@@ -1,9 +1,12 @@
 BLOOD ?= $(shell command -v blood 2>/dev/null || echo "$(HOME)/.blood/toolchains/v0.0.26/blood")
+ifeq ($(shell uname -s),Darwin)
+FRAMEWORKS := $(foreach f,AppKit ApplicationServices Carbon CoreFoundation IOKit,-framework $(f))
+endif
 
 .PHONY: all check test benchmark clean
 all: build/keyhopper build/keyhopper-recv
 
-build/keyhopper: package.blood $(wildcard src/*.blood) src/linux.c
+build/keyhopper: package.blood $(wildcard src/*.blood) $(wildcard src/*.c src/*.h)
 	mkdir -p build
 	$(BLOOD) build --release -o $@
 
@@ -15,14 +18,23 @@ check:
 	$(BLOOD) lint
 	$(BLOOD) test
 
-test: all check
+# Backend checks which need no sandbox. They also run on macOS.
+.PHONY: test-native
+test-native:
+	mkdir -p build
+	$(CC) -std=gnu11 -Wall -o build/input-test tests/input.c -lm
+	$(CC) -std=gnu11 -Wall -o build/posix-test tests/posix.c $(FRAMEWORKS)
+	build/input-test
+	build/posix-test
+
+test: all check test-native
 	python3 tests/lab.py
 
 benchmark: all
 	python3 tests/lab.py --benchmark
 
 clean:
-	rm -f build/keyhopper build/keyhopper-recv
+	rm -f build/keyhopper build/keyhopper-recv build/input-test build/posix-test
 
 .PHONY: benchmark-transports
 benchmark-transports: all

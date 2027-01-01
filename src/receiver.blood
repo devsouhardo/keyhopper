@@ -35,7 +35,7 @@ fn append_event(mut batch: std.bytes.Bytes, kind: u16, code: u16, value: u32) {
     batch.push_u32_le(value)
 }
 
-fn release(d: Virtual) needs { Linux } fails { Error } {
+fn release(d: Virtual) needs { Native } fails { Error } {
     if !d.partial && d.held.len() == 0 && d.contacts.len() == 0 { return }
     let batch = std.bytes.Bytes.new()
     for slot in d.contacts.items_view() {
@@ -47,13 +47,13 @@ fn release(d: Virtual) needs { Linux } fails { Error } {
     send_all(d.fd, batch)?
 }
 
-fn cleanup(devices: Vec<Virtual>) needs { Linux } {
+fn cleanup(devices: Vec<Virtual>) needs { Native } {
     for d in devices {
         if d.fd < 0 { continue }
         try { release(d)? } catch {
-            Error { .. } => { Linux.destroy(d.fd); continue }
+            Error { .. } => { Native.destroy(d.fd); continue }
         }
-        Linux.destroy(d.fd)
+        Native.destroy(d.fd)
     }
 }
 
@@ -75,7 +75,7 @@ fn track(mut d: Virtual, packet: [u8]) {
 
 fn replay(data: [u8], mut devices: Vec<Virtual>, source: str,
           persistent: bool, mut phase: Phase, mut pending: Vec<(u64, Description)>,
-          mut events: std.bytes.Bytes) -> u64 needs { Linux } fails { Error } {
+          mut events: std.bytes.Bytes) -> u64 needs { Native } fails { Error } {
     let at: u64 = 0
     let last: i32 = -1
     let used: u64 = 0
@@ -133,7 +133,9 @@ fn replay(data: [u8], mut devices: Vec<Virtual>, source: str,
                 devices[pair.0].fd = create(source, pair.1)?
             }
             if !pending.is_empty() {
-                Linux.sleep(200000) // allow the compositor to discover new devices
+                // Let a Linux compositor discover the new devices. The other
+                // systems inject into existing ones and need no delay.
+                if std.os.linux() { Native.sleep(200000) }
                 pending.clear()
             }
             phase = if persistent { Phase.Parked } else { Phase.Sharing }
@@ -144,7 +146,7 @@ fn replay(data: [u8], mut devices: Vec<Virtual>, source: str,
     at
 }
 
-fn stream(source: str, persistent: bool, watch: i32, mut devices: Vec<Virtual>) needs { Linux } fails { Error } {
+fn stream(source: str, persistent: bool, watch: i32, mut devices: Vec<Virtual>) needs { Native } fails { Error } {
     let buf = std.bytes.Bytes.zeroed(131072)
     let start: u64 = 0
     let events = std.bytes.Bytes.zeroed(64 * 24)
@@ -156,11 +158,11 @@ fn stream(source: str, persistent: bool, watch: i32, mut devices: Vec<Virtual>) 
             // Bound stale input even if sshd stays alive after the sender vanishes.
             let timeout = if phase == .Sharing { 5000 } else { 65000 }
             let ready = [0u8; 2]
-            check(Linux.poll([0, watch], mut ready, -1, 0, timeout) > 0, "session expired")?
+            check(Native.poll([0, watch], mut ready, -1, 0, timeout) > 0, "session expired")?
             // Give a replacement priority over any delayed events on stdin.
             if ready[1] != 0 { return }
         }
-        let n = Linux.read(0, mut buf.slice_mut(start, start + 65536))
+        let n = Native.read(0, mut buf.slice_mut(start, start + 65536))
         check(n >= 0, "read failed")?
         if n == 0 {
             check(start == 0, "truncated protocol message")?
@@ -173,11 +175,20 @@ fn stream(source: str, persistent: bool, watch: i32, mut devices: Vec<Virtual>) 
     }
 }
 
-fn receive(args: Vec<str>) needs { Linux } fails { Error } {
-    let fd = Linux.uinput()
-    check(fd >= 0, "cannot open /dev/uinput for writing (see README permissions)")?
-    Linux.close(fd)
-    let source = if args.is_empty() { "remote" } else { args[0].clone() }
+fn receive(args: Vec<str>) needs { Native } fails { Error } {
+    if !args.is_empty() && args[0] == "--agent" {
+        check(Native.agent() == 0, "cannot start the input agent (Windows only, one per user)")?
+        return
+    }
+    let fd = Native.uinput()
+    check(fd >= 0, if std.os.macos() {
+        "allow sshd-keygen-wrapper in System Settings > Privacy & Security > Accessibility"
+    } else if std.os.windows() {
+        "no input agent in the desktop session, sign in and run keyhopper-recv --agent"
+    } else { "cannot open /dev/uinput for writing (see README permissions)" })?
+    Native.close(fd)
+    // cmd.exe passes the sender's single quotes through literally.
+    let source = if args.is_empty() { "remote" } else if std.os.windows() { args[0].replace("'", "") } else { args[0].clone() }
     let handoff = args.len() > 1 && args[1] == "--handoff"
     let watch: i32 = -1
     let lease: i32 = -1
@@ -186,12 +197,12 @@ fn receive(args: Vec<str>) needs { Linux } fails { Error } {
         // SSH connection that finishes logging in late cannot take ownership.
         send_all(1, "KEYHOPPER 4\n")?
         let b = [0u8]
-        check(Linux.poll([0], mut b, -1, 0, 5000) > 0 &&
-              Linux.read(0, mut b) == 1 && b[0] == 76, "missing handoff request")?
-        lease = Linux.lease(source, mut watch)
+        check(Native.poll([0], mut b, -1, 0, 5000) > 0 &&
+              Native.read(0, mut b) == 1 && b[0] == 76, "missing handoff request")?
+        lease = Native.lease(source, mut watch)
         check(lease >= 0, "cannot take ownership of receiver devices")?
     }
-    defer { if lease >= 0 { Linux.close(watch); Linux.close(lease) } }
+    defer { if lease >= 0 { Native.close(watch); Native.close(lease) } }
     let devices = Vec.new<Virtual>()
     for _ in 0..256 { devices.push(Virtual { fd: -1, held: Set.new<u16>(), contacts: Set.new<u32>() }) }
     defer cleanup(devices)

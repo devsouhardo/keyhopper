@@ -1,9 +1,10 @@
 namespace keyhopper
 
-extern service Linux {
+// Implemented by linux.c, macos.c (both with posix.c) and windows.c.
+extern service Native {
     fn now() -> u64 = "kh_now"
     fn sleep(us: u32) = "kh_sleep"
-    fn uid() -> u32 = "kh_uid"
+    fn runtime(mut path: [u8]) -> i32 = "kh_runtime"
     fn close(fd: i32) = "kh_close"
     fn read(fd: i32, mut data: [u8]) -> i32 = "kh_read"
     fn write(fd: i32, data: [u8]) -> i32 = "kh_write"
@@ -24,6 +25,9 @@ extern service Linux {
     fn no_sigpipe() = "kh_no_sigpipe"
     fn pidfd(pid: i32) -> i32 = "kh_pidfd"
     fn wait(pid: i32, force: i32) -> i32 = "kh_wait"
+    fn notify(text: [u8], critical: i32) -> i32 = "kh_notify"
+    fn agent() -> i32 = "kh_agent"
+    fn finish() = "kh_finish"
 }
 
 struct Error { message: str, transport: bool = false }
@@ -36,21 +40,23 @@ fn check(ok: bool, message: str) fails { Error } {
     if !ok { fail Error { message: message.clone() } }
 }
 
-fn send_all(fd: i32, data: [u8]) needs { Linux } fails { Error } {
+fn send_all(fd: i32, data: [u8]) needs { Native } fails { Error } {
     let at: u64 = 0
     while at < data.len() {
-        let n = Linux.write(fd, data[at..])
+        let n = Native.write(fd, data[at..])
         check(n > 0, "write failed")?
         at += n.to_u64()
     }
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, Linux } {
-        Linux.no_sigpipe()
+    provide { std.sys.Host, Native } {
+        Native.no_sigpipe()
         let args = std.os.args()
         let exe = std.sys.Env.arg0_bytes() ?? std.bytes.Bytes.new()
-        let receiver = std.text.from_utf8_lossy(exe).ends_with("keyhopper-recv")
+        let receiver = std.text.from_utf8_lossy(exe).replace(".exe", "").ends_with("keyhopper-recv")
+        // Let held local keys and notifications settle before the process exits.
+        defer Native.finish()
         try {
             if receiver {
                 receive(args)?

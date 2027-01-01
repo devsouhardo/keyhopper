@@ -17,9 +17,9 @@ test "description" {
     assert std.json.encode(d) == s
 }
 
-fn bits(fd: i32, kind: i32, count: u64) -> Vec<u16> needs { Linux } fails { Error } {
+fn bits(fd: i32, kind: i32, count: u64) -> Vec<u16> needs { Native } fails { Error } {
     let data = [0u8; 96]
-    check(Linux.query(fd, kind, mut data[..count]) >= 0, "cannot query input capabilities")?
+    check(Native.query(fd, kind, mut data[..count]) >= 0, "cannot query input capabilities")?
     let out = Vec.new<u16>()
     for i in 0..count * 8 {
         if data[i / 8] & (1u8 << (i % 8).to_u8()) != 0 { out.push(i.to_u16()) }
@@ -27,11 +27,11 @@ fn bits(fd: i32, kind: i32, count: u64) -> Vec<u16> needs { Linux } fails { Erro
     out
 }
 
-fn describe(fd: i32, persistent: bool) -> Description needs { Linux } fails { Error } {
+fn describe(fd: i32, persistent: bool) -> Description needs { Native } fails { Error } {
     let types = bits(fd, 0, 4)?
     let raw = [0u8; 256]
     let ids = [0u8; 8]
-    check(Linux.query(fd, -1, mut raw) >= 0 && Linux.query(fd, -2, mut ids) >= 0, "cannot identify input device")?
+    check(Native.query(fd, -1, mut raw) >= 0 && Native.query(fd, -2, mut ids) >= 0, "cannot identify input device")?
     let end = std.bytes.find_byte(raw, 0, 256, 0)
     let id = Vec.new<u16>()
     for i in 0..4 { id.push(std.bytes.load_u16_le(ids, i * 2)) }
@@ -39,7 +39,7 @@ fn describe(fd: i32, persistent: bool) -> Description needs { Linux } fails { Er
     if types.contains(3) {
         for code in bits(fd, 3, 8)? {
             let values = Vec.filled<i32>(6, 0)
-            check(Linux.axis(fd, code, mut values.view_of_mut()) >= 0, "cannot query axis")?
+            check(Native.axis(fd, code, mut values.view_of_mut()) >= 0, "cannot query axis")?
             // Compare capabilities across hops, not the last finger position.
             if persistent { values[0] = if code == 57 { -1 } else { 0 } }
             axes.insert("$code", move values)
@@ -67,19 +67,19 @@ fn include_device(d: Description, pointers: bool) -> bool {
          (d.abs.contains("53") && d.keys.contains(325)))
 }
 
-fn enable(fd: i32, kind: i32, code: u16) needs { Linux } fails { Error } {
-    check(Linux.bit(fd, kind, code) >= 0, "cannot set uinput capability")?
+fn enable(fd: i32, kind: i32, code: u16) needs { Native } fails { Error } {
+    check(Native.bit(fd, kind, code) >= 0, "cannot set uinput capability")?
 }
 
-fn enable_codes(fd: i32, kind: u16, codes: [u16]) needs { Linux } fails { Error } {
+fn enable_codes(fd: i32, kind: u16, codes: [u16]) needs { Native } fails { Error } {
     if codes.len() > 0 { enable(fd, 0, kind)? }
     for code in codes { enable(fd, kind.to_i32(), code)? }
 }
 
-fn create(source: str, d: Description) -> i32 needs { Linux } fails { Error } {
-    let fd = Linux.uinput()
-    check(fd >= 0, "cannot open /dev/uinput")?
-    errdefer Linux.close(fd)
+fn create(source: str, d: Description) -> i32 needs { Native } fails { Error } {
+    let fd = Native.uinput()
+    check(fd >= 0, "cannot create an input device")?
+    errdefer Native.close(fd)
     enable(fd, 0, 0)?
     enable_codes(fd, 1, d.keys)?
     enable_codes(fd, 2, d.rels)?
@@ -90,11 +90,11 @@ fn create(source: str, d: Description) -> i32 needs { Linux } fails { Error } {
         check(code < 64, "invalid axis")?
         enable(fd, 3, code.to_u16())?
         if d.abs.get_view(key) is .Some(v) {
-            check(Linux.set_axis(fd, code.to_u16(), v.view_of()) >= 0, "cannot set axis range")?
+            check(Native.set_axis(fd, code.to_u16(), v.view_of()) >= 0, "cannot set axis range")?
         }
     }
     for prop in d.props { enable(fd, -1, prop)? }
     let name = "keyhopper $source: ${d.name}"
-    check(Linux.create(fd, name, d.id) >= 0, "cannot create uinput device")?
+    check(Native.create(fd, name, d.id) >= 0, "cannot create uinput device")?
     fd
 }
