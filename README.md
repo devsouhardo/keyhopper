@@ -5,13 +5,15 @@
   </picture>
 </p>
 
-Hop your keyboard and touchpad to another Linux machine with one hotkey.
+Hop your keyboard and touchpad to another machine with one hotkey. Linux, macOS and Windows.
 
 Press **Super + Ctrl + K** on your laptop and everything you type, and every
 swipe and click on the touchpad, goes to your desktop instead. Press it again
 and they come back. It works on
 Wayland (Hyprland, Sway, GNOME, KDE) and X11, because it works below the
-compositor, at the Linux input layer.
+compositor, at the Linux input layer. Linux, macOS and Windows machines can
+control each other. See [macOS and Windows](#macos-and-windows) for setup and
+differences. The rest of this page describes Linux.
 
 ```
  laptop (sender)                                     desktop (receiver)
@@ -24,7 +26,7 @@ compositor, at the Linux input layer.
 ```
 
 - **Measured.** See [Latency](#latency) for network estimates and [Python vs Blood](docs/blood-benchmarks.md) for local results.
-- **Native.** Compiled Blood executable, Linux device bindings and OpenSSH. No Python runtime, daemon or additional listening port.
+- **Native.** Compiled Blood executable, Linux device bindings and OpenSSH. No Python runtime, daemon or additional listening port. (A Windows receiver needs a small per-user agent.)
 - **Secure.** Keys travel inside SSH; the receiver only exists while a session is connected.
 - **Every key.** Super, media keys and compositor shortcuts all work. The receiver uses its own keyboard layout.
 - **Real touchpad.** The receiver gets a copy of your touchpad, so tap-to-click, two-finger scroll and gestures
@@ -36,8 +38,8 @@ compositor, at the Linux input layer.
 Build from a checkout with GNU Make, Clang, Linux userspace headers and
 [Blood 0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26).
 The Makefile looks for `blood` on PATH or in `~/.blood/toolchains/v0.0.26/`.
-Pass `BLOOD=/path/to/blood` to override it. The build targets 64-bit
-little-endian Linux and has been tested on x86-64.
+Pass `BLOOD=/path/to/blood` to override it. The Linux build targets 64-bit
+little-endian systems and has been tested on x86-64.
 
 On each machine, choose its role.
 
@@ -61,6 +63,51 @@ Check it works and see how fast it is:
 ```sh
 keyhopper --bench my-desktop
 ```
+
+## macOS and Windows
+
+These backends are new. Automated tests cover both on real macOS and Windows
+systems, but full sessions between machines have had little use, so expect
+rough edges. The latency and battery figures on this page come from Linux.
+
+Both use the same protocol, heartbeat and idle behavior as Linux. Input is
+captured only while sharing. When control is local, the event tap or hooks are
+removed and keyhopper sleeps. `--keyboard-only` never installs a pointer hook.
+
+**macOS** (needs the Xcode command line tools)
+
+- Install with `./install.sh`, as on Linux.
+- **Sender:** allow keyhopper, or the app that launches it, under System
+  Settings > Privacy & Security > **Accessibility**. Rebuilding can reset this.
+- **Receiver:** turn on Remote Login, then allow `sshd-keygen-wrapper` in the
+  same list. macOS adds it after the first attempt.
+- For a hotkey, make a Shortcuts shortcut that runs a shell script with the
+  full path, `~/.local/bin/keyhopper --persistent my-desktop`. Super is Command.
+- Sharing does not start while a password field has focus, because macOS hides
+  those keys from every application.
+
+**Windows** (10 version 1809 or later, with Clang and the Windows SDK to build)
+
+- Install with `.\install.ps1`, optionally followed by `sender` or `receiver`.
+- **Sender:** bind `%USERPROFILE%\.local\bin\keyhopper.exe --persistent my-desktop`
+  to a shortcut, for example with PowerToys Keyboard Manager.
+- **Receiver:** turn on the OpenSSH Server feature. Windows runs it outside the
+  desktop session, so the installer starts `keyhopper-recv --agent` at sign-in
+  to do the typing. Its local pipe accepts only your own account.
+- On any sender that targets Windows, set the receiver's path:
+  `export KEYHOPPER_REMOTE='.local\bin\keyhopper-recv.exe'`
+- Windows does not let normal programs capture or type into administrator
+  windows, UAC prompts or the sign-in screen. Win+L and Ctrl+Alt+Del stay local.
+
+**What differs from Linux**
+
+- Neither system lets a program create a virtual touchpad. A Linux touchpad
+  controlling one of them gets movement, taps, two- and three-finger clicks
+  and two-finger scrolling. Swipes and pinches are ignored.
+- A Mac or Windows sender sends its touchpad as a mouse with smooth scrolling,
+  so its system gestures do not reach the other machine.
+- Pointer acceleration from the sender is included in the motion, and a Linux
+  or Windows receiver then applies its own.
 
 ## Repeat switching
 
@@ -231,10 +278,15 @@ to a DERP relay (the machines can't reach each other directly), expect an extra
 ## Development
 
 The Blood sources in `src/` implement the CLI, SSH protocol, event processing,
-device selection and lifecycle. `src/linux.c` bridges Linux ioctls, polling,
-signal handling, file locking and process creation.
+device selection and lifecycle on every system. Each backend provides the same
+small C interface: `src/linux.c` bridges evdev and uinput, `src/macos.c` uses
+an event tap, and `src/windows.c` uses low-level hooks and `SendInput`.
+`src/posix.c` holds processes, locks and streams for Linux and macOS, and
+`src/input.h` the key tables and touchpad handling for macOS and Windows.
 
 - `make check` runs Blood checks, lint and unit tests.
+- `make test-native` tests the C backends without input devices. On Windows,
+  build and run `tests/windows.c` as shown in `.github/workflows/ci.yml`.
 - `make test` adds isolated SSH integration and interoperability tests.
 - `make benchmark` compares both executables against Python revision `a215330`.
 - `make benchmark-power` measures sender and SSH activity over isolated

@@ -4,7 +4,15 @@ Package {
     entry: "keyhopper.main"
     ffi: Ffi {
         symbols: ["kh_*"]
-        linux: Link { c_sources: ["src/linux.c"] }
+        linux: Link { c_sources: ["src/posix.c", "src/linux.c"] }
+        macos: Link {
+            c_sources: ["src/posix.c", "src/macos.c"]
+            frameworks: ["AppKit", "ApplicationServices", "Carbon", "CoreFoundation", "IOKit"]
+        }
+        windows: Link {
+            c_sources: ["src/windows.c"]
+            libs: ["user32", "advapi32", "shell32"]
+        }
     }
     toolchain: "0.0.26"
 }

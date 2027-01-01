@@ -1,0 +1,56 @@
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, archive: blood-0.0.26-linux-x86_64.tar.gz, sha256: 48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6 }
+          - { os: macos-15, archive: blood-0.0.26-macos-arm64.tar.gz, sha256: d057a989731a975d68da322a5cee546b72dff5a0553ae9a7df0bf3cdbe2bf028 }
+          - { os: windows-latest, archive: blood-0.0.26-windows-x86_64.zip, sha256: 99ce754484151e748bb0a02d67c5e2889c25ba56f1b1a805a28bc4d96d3f3cbb }
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Blood
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSLO "https://github.com/anomalyco/blood/releases/download/v0.0.26/${{ matrix.archive }}"
+          echo "${{ matrix.sha256 }}  ${{ matrix.archive }}" > sum
+          if command -v sha256sum; then sha256sum -c sum; else shasum -a 256 -c sum; fi
+          mkdir blood
+          case "${{ matrix.archive }}" in
+            *.zip) 7z x -oblood "${{ matrix.archive }}" > /dev/null ;;
+            *) tar xzf "${{ matrix.archive }}" -C blood ;;
+          esac
+          exe=$(find "$PWD/blood" -maxdepth 3 -type f \( -name blood -o -name blood.exe \) | head -1)
+          test -n "$exe"
+          echo "BLOOD=$exe" >> "$GITHUB_ENV"
+      - name: Build and check (Linux, macOS)
+        if: runner.os != 'Windows'
+        run: make all check test-native
+      - name: Build and check (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          mkdir -p build
+          "$BLOOD" build --release -o build/keyhopper.exe
+          cp build/keyhopper.exe build/keyhopper-recv.exe
+          "$BLOOD" check
+          "$BLOOD" lint
+          "$BLOOD" test
+          clang -std=gnu11 -Wall -D_CRT_SECURE_NO_WARNINGS -o build/windows-test.exe tests/windows.c -luser32 -ladvapi32 -lshell32
+          build/windows-test.exe
+      - name: Receiver protocol
+        if: runner.os != 'Linux'
+        run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} tests/receiver.py
