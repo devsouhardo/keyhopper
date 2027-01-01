@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Keyhopper before and after the Blood port</title>
+<style>
+:root {
+  color-scheme:light dark;
+  --ink:var(--foreground,CanvasText);
+  --sub:color-mix(in srgb,var(--ink) 72%,transparent);
+  --line:color-mix(in srgb,var(--ink) 14%,transparent);
+  --py:var(--chart-1,light-dark(#4864bc,#8eafff));
+  --bl:var(--chart-2,light-dark(#008477,#59d3b3));
+}
+* {box-sizing:border-box}
+body {margin:0;color:var(--ink);font:14px/1.5 var(--font-sans,system-ui,sans-serif);font-variant-numeric:tabular-nums}
+main {max-width:750px;margin:auto}
+h2,h3,p {margin:0}
+h2 {font-size:18px;letter-spacing:-.025em}
+h3 {font-size:14px;font-weight:600}
+.small,small {color:var(--sub);font-size:12px}
+.flex {display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px}
+label {display:flex;align-items:center;gap:8px;font-size:13px}
+select {border-radius:6px;padding:6px 8px;font:inherit;color:inherit;background:var(--card,Canvas);border:1px solid var(--line)}
+section {padding:14px 0;border-bottom:1px solid var(--line)}
+.series {display:grid;grid-template-columns:52px 1fr 88px;align-items:center;gap:10px;margin-top:6px;font-size:12px}
+.series > span:last-child {font-family:var(--font-mono,monospace);text-align:right}
+.bar {height:11px;background:var(--py);border-radius:2px}
+.series:last-child .bar {background:var(--bl)}
+.gain {font-weight:550;font-size:13px}
+.key {display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:5px}
+table {border-collapse:collapse;width:100%;margin:7px 0 10px;font-size:13px}
+th,td {padding:5px 0;text-align:right}
+th {font-size:12px;font-weight:500;color:var(--sub)}
+td:first-child,th:first-child {text-align:left}
+td:last-child {font-weight:600}
+footer {margin-top:12px}
+@media(max-width:420px) {
+  .flex {gap:4px}
+  .series {grid-template-columns:43px 1fr 81px;gap:7px}
+  select {font-size:16px}
+  table {font-size:12px}
+  .gain {font-size:12px}
+  td {padding:6px 0}
+}
+</style>
+</head>
+<body>
+<main id="kh-results">
+<h2>Keyhopper · Python vs Blood</h2>
+<p class="small">Local OpenSSH with synthetic devices · lower times are better</p>
+<section>
+<div class="flex"><h3>Launch to keyboard grab</h3><span class="gain">37.28 ms saved</span></div>
+<p class="small">Median of 20 sessions per version, including 200 ms for device discovery</p>
+<div class="series"><span>Python</span><div class="bar"></div><span>280.84 ms</span></div>
+<div class="series"><span>Blood</span><div class="bar" style="width:86.725%"></div><span>243.56 ms</span></div>
+</section>
+<section>
+<div class="flex"><h3>While sharing</h3><label>Statistic
+<select id="pct"><option value="0">Median</option><option value="1">p95</option><option value="2">p99</option><option value="3">Worst</option></select>
+</label></div>
+<div id="delivery" aria-live="polite"></div>
+</section>
+<section>
+<h3>Taking back the keyboard</h3>
+<p class="small">Median from return chord to the simulated ungrab call</p>
+<table>
+<thead><tr><th>SSH exit</th><th><span class="key" style="background:var(--py)"></span>Python</th><th><span class="key" style="background:var(--bl)"></span>Blood</th></tr></thead>
+<tbody>
+<tr><td>Normal <small>×20</small></td><td>4.097 ms</td><td>0.0209 ms</td></tr>
+<tr><td>Stalled <small>×3</small></td><td>2,002.109 ms</td><td>0.0201 ms</td></tr>
+</tbody>
+</table>
+<p>The Blood sender releases input before waiting for SSH to exit. Cleanup can continue after you regain control.</p>
+</section>
+<footer class="small">Clean release build · Blood 0.0.26 · Python 3.15.3 · Linux x86-64<br>Each pair of bars uses its own scale. Network transit, real devices and display latency are excluded.</footer>
+</main>
+<script>
+const host=document.getElementById('kh-results');
+const pct=host.querySelector('#pct');
+const delivery=host.querySelector('#delivery');
+const rows=[
+  ['Key + sync','2,000 frames',[54.82,75.64,118.24,182.98],[47.43,64.62,81.27,123.57]],
+  ['64-event burst','200 batches',[121.60,159.09,167.92,170.79],[51.71,68.33,77.76,78.35]]
+];
+function render(){
+  const i=Number(pct.value);
+  delivery.innerHTML=rows.map(([title,n,py,bl])=>{
+    const ratio=bl[i]/py[i];
+    return '<div style="margin-top:14px"><div class="flex"><span>'+title+' <small>· '+n+'</small></span><span class="gain">'+((1-ratio)*100).toFixed(1)+'% less time</span></div>'+
+      '<div class="series"><span>Python</span><div class="bar"></div><span>'+py[i].toFixed(2)+' µs</span></div>'+
+      '<div class="series"><span>Blood</span><div class="bar" style="width:'+ratio*100+'%"></div><span>'+bl[i].toFixed(2)+' µs</span></div></div>';
+  }).join('');
+}
+pct.addEventListener('change',render);
+render();
+</script>
+</body>
+</html>

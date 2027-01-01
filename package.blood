@@ -1,0 +1,10 @@
+Package {
+    name: "keyhopper"
+    version: "0.1.0"
+    entry: "keyhopper.main"
+    ffi: Ffi {
+        symbols: ["kh_*"]
+        linux: Link { c_sources: ["src/linux.c"] }
+    }
+    toolchain: "0.0.26"
+}

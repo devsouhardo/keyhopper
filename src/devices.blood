@@ -1,0 +1,100 @@
+namespace keyhopper
+
+@derive(std.Json)
+struct Description {
+    name: str
+    id: Vec<u16>
+    keys: Vec<u16>
+    rels: Vec<u16>
+    abs: Map<str, Vec<i32>>
+    msc: Vec<u16>
+    props: Vec<u16>
+}
+
+test "description" {
+    let s = r#"{"name":"x","id":[1,2,3,4],"keys":[],"rels":[],"abs":{"0":[0,-1,100,0,0,1]},"msc":[],"props":[]}"#
+    let d = std.json.decode<Description>(s)?
+    assert std.json.encode(d) == s
+}
+
+fn bits(fd: i32, kind: i32, count: u64) -> Vec<u16> needs { Linux } fails { Error } {
+    let data = [0u8; 96]
+    check(Linux.query(fd, kind, mut data[..count]) >= 0, "cannot query input capabilities")?
+    let out = Vec.new<u16>()
+    for i in 0..count * 8 {
+        if data[i / 8] & (1u8 << (i % 8).to_u8()) != 0 { out.push(i.to_u16()) }
+    }
+    out
+}
+
+fn describe(fd: i32, persistent: bool) -> Description needs { Linux } fails { Error } {
+    let types = bits(fd, 0, 4)?
+    let raw = [0u8; 256]
+    let ids = [0u8; 8]
+    check(Linux.query(fd, -1, mut raw) >= 0 && Linux.query(fd, -2, mut ids) >= 0, "cannot identify input device")?
+    let end = std.bytes.find_byte(raw, 0, 256, 0)
+    let id = Vec.new<u16>()
+    for i in 0..4 { id.push(std.bytes.load_u16_le(ids, i * 2)) }
+    let axes = Map.new<str, Vec<i32>>()
+    if types.contains(3) {
+        for code in bits(fd, 3, 8)? {
+            let values = Vec.filled<i32>(6, 0)
+            check(Linux.axis(fd, code, mut values.view_of_mut()) >= 0, "cannot query axis")?
+            // Compare capabilities across hops, not the last finger position.
+            if persistent { values[0] = if code == 57 { -1 } else { 0 } }
+            axes.insert("$code", move values)
+        }
+    }
+    Description {
+        name: std.text.from_utf8_lossy(raw[..end]), id: move id,
+        keys: if types.contains(1) { bits(fd, 1, 96)? } else { [] },
+        rels: if types.contains(2) { bits(fd, 2, 2)? } else { [] },
+        abs: move axes,
+        msc: if types.contains(4) { bits(fd, 4, 1)? } else { [] },
+        props: bits(fd, -3, 4)?
+    }
+}
+
+fn keyboard(d: Description) -> bool {
+    d.keys.contains(16) && d.keys.contains(30) && d.keys.contains(44) && d.keys.contains(57)
+}
+
+fn include_device(d: Description, pointers: bool) -> bool {
+    if d.name.contains("keyhopper") { return false }
+    if keyboard(d) { return true }
+    pointers && !d.props.contains(1) &&
+        ((d.rels.contains(0) && d.rels.contains(1) && d.keys.contains(272)) ||
+         (d.abs.contains("53") && d.keys.contains(325)))
+}
+
+fn enable(fd: i32, kind: i32, code: u16) needs { Linux } fails { Error } {
+    check(Linux.bit(fd, kind, code) >= 0, "cannot set uinput capability")?
+}
+
+fn enable_codes(fd: i32, kind: u16, codes: [u16]) needs { Linux } fails { Error } {
+    if codes.len() > 0 { enable(fd, 0, kind)? }
+    for code in codes { enable(fd, kind.to_i32(), code)? }
+}
+
+fn create(source: str, d: Description) -> i32 needs { Linux } fails { Error } {
+    let fd = Linux.uinput()
+    check(fd >= 0, "cannot open /dev/uinput")?
+    errdefer Linux.close(fd)
+    enable(fd, 0, 0)?
+    enable_codes(fd, 1, d.keys)?
+    enable_codes(fd, 2, d.rels)?
+    enable_codes(fd, 4, d.msc)?
+    if d.abs.len() > 0 { enable(fd, 0, 3)? }
+    for key in d.abs.keys_view() {
+        let code = std.num.parse_u64(key) ?? 64
+        check(code < 64, "invalid axis")?
+        enable(fd, 3, code.to_u16())?
+        if d.abs.get_view(key) is .Some(v) {
+            check(Linux.set_axis(fd, code.to_u16(), v.view_of()) >= 0, "cannot set axis range")?
+        }
+    }
+    for prop in d.props { enable(fd, -1, prop)? }
+    let name = "keyhopper $source: ${d.name}"
+    check(Linux.create(fd, name, d.id) >= 0, "cannot create uinput device")?
+    fd
+}

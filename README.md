@@ -23,8 +23,8 @@ compositor, at the Linux input layer.
 └──────────────────────┘                                └──────────────────────────┘
 ```
 
-- **Fast.** About 1 ms per keypress on a home network (see [Latency](#latency)).
-- **No dependencies.** Two Python scripts using only the standard library. No daemon, no open port.
+- **Measured.** See [Latency](#latency) for network estimates and [Python vs Blood](docs/blood-benchmarks.md) for local results.
+- **Native.** Compiled Blood executable, Linux device bindings and OpenSSH. No Python runtime, daemon or additional listening port.
 - **Secure.** Keys travel inside SSH; the receiver only exists while a session is connected.
 - **Every key.** Super, media keys and compositor shortcuts all work. The receiver uses its own keyboard layout.
 - **Real touchpad.** The receiver gets a copy of your touchpad, so tap-to-click, two-finger scroll and gestures
@@ -33,7 +33,13 @@ compositor, at the Linux input layer.
 
 ## Install
 
-On both machines:
+Build from a checkout with GNU Make, Clang, Linux userspace headers and
+[Blood 0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26).
+The Makefile looks for `blood` on PATH or in `~/.blood/toolchains/v0.0.26/`.
+Pass `BLOOD=/path/to/blood` to override it. The build targets 64-bit
+little-endian Linux and has been tested on x86-64.
+
+On each machine, choose its role.
 
 ```sh
 git clone https://github.com/devsouhardo/keyhopper
@@ -41,6 +47,11 @@ cd keyhopper
 ./install.sh sender     # on the machine whose keyboard you use
 ./install.sh receiver   # on the machine you want to type on
 ```
+
+Running `./install.sh` without arguments installs both roles. To build without
+installing, run `make`. The files in `build/` are two names for one executable.
+Keep the names `keyhopper` and `keyhopper-recv` when copying them to machines
+with compatible CPU and libc versions. Only the build machine needs Blood.
 
 The sender must be able to `ssh RECEIVER` without a password prompt (an SSH key,
 or an agent that's available to your desktop session).
@@ -51,11 +62,37 @@ Check it works and see how fast it is:
 keyhopper --bench my-desktop
 ```
 
+## Repeat switching
+
+Install the new build on both machines and bind the same command to your hotkey.
+
+```sh
+keyhopper --persistent my-desktop
+```
+
+The first call starts sharing. Press **Super + Ctrl + K** to return to local
+control. The sender closes its input descriptors, and the receiver releases
+held keys, buttons and contacts. SSH and the virtual devices stay ready for
+60 seconds. Run the same command within that window to resume. The first
+process stays running, so use a second terminal when testing without a hotkey.
+
+- Add `--keyboard-only` on every invocation to keep pointers local.
+- Use `keyhopper --stop` to close an active or idle session immediately.
+- The original SSH options and destination remain in effect. Stop first to
+  change host, credentials, receiver command or pointer mode.
+- A changed device description triggers a new connection. A disconnected
+  session stays local until you invoke the command again.
+- The receiver must support protocol v3. The default one-shot command retains
+  v2 support. A version mismatch aborts before any input is grabbed.
+
+See the [session and transport benchmarks](docs/sessions.md) for cold starts,
+repeat activations and the experimental mutual TLS comparison.
+
 ## Bind a hotkey
 
 `keyhopper HOST` toggles: run it once to start, again to stop. While sharing,
 the sender's keyboard is grabbed, so your compositor can't see the hotkey;
-keyhopper watches for **Super + Ctrl + K** itself and stops.
+keyhopper watches for **Super + Ctrl + K** itself and returns control locally.
 
 Use `keyhopper --keyboard-only HOST` to share just the keyboard and keep the
 touchpad and mouse on the sender.
@@ -86,8 +123,10 @@ bindsym Mod4+Ctrl+k exec keyhopper my-desktop
 
 On GNOME or KDE, add a custom shortcut that runs `keyhopper my-desktop`.
 
-Update both machines together: a sender and receiver from different versions
-refuse to connect and tell you which side to reinstall.
+The default Blood sender and receiver use protocol v2 and work with the earlier Python
+v2 peer. End any active Python session before upgrading the sender. The new
+toggle uses a kernel lock in `$XDG_RUNTIME_DIR/keyhopper.lock` instead of a PID
+file. An incompatible greeting aborts setup before any grabs.
 
 ## Permissions
 
@@ -110,11 +149,22 @@ refuse to connect and tell you which side to reinstall.
 | `KEYHOPPER_HOST` | none | Receiver to use when no host is given |
 | `KEYHOPPER_SSH_OPTS` | none | Extra `ssh` options, e.g. `-i ~/.ssh/keyhopper -p 2222` |
 | `KEYHOPPER_REMOTE` | `~/.local/bin/keyhopper-recv` | Command to run on the receiver |
+| `KEYHOPPER_IDLE_SECONDS` | `60` | Seconds to retain a parked persistent session (1–60) |
 
 ## Latency
 
-Measured with `keyhopper --bench`: 300 round trips between two laptops on the
-same Wi-Fi network, over Tailscale with a direct connection.
+See the [input latency report](docs/input-latency.md) for continuous typing,
+clicking and motion tests at up to 8,000 reports per second. During activation,
+releasing the last held key, button or touch now wakes the sender immediately.
+While sharing, Keyhopper sends each available batch without a batching timer.
+For lower network delay, compare `keyhopper --bench` using your usual SSH host
+and a verified LAN address for the same desktop.
+
+The following historical Python results came from 300 SSH pings between two
+laptops on Wi-Fi with a direct Tailscale connection. Half a round trip estimates
+transport time. It excludes capture, device creation, injection and display.
+The Blood receiver skips the 200 ms discovery delay for an empty benchmark
+session. New virtual devices keep the delay for desktop discovery. Repeat activations skip it.
 
 | | One way (≈ round trip ÷ 2) |
 | --- | --- |
@@ -127,6 +177,30 @@ same Wi-Fi network, over Tailscale with a direct connection.
 For comparison, a USB keyboard adds roughly 4–8 ms. If Tailscale falls back
 to a DERP relay (the machines can't reach each other directly), expect an extra
 20–80 ms.
+
+## Development
+
+The Blood sources in `src/` implement the CLI, SSH protocol, event processing,
+device selection and lifecycle. `src/linux.c` bridges Linux ioctls, polling,
+signal handling, file locking and process creation.
+
+- `make check` runs Blood checks, lint and unit tests.
+- `make test` adds isolated SSH integration and interoperability tests.
+- `make benchmark` compares both executables against Python revision `a215330`.
+- `make benchmark-input` tests continuous input over SSH with 1 ms of delay
+  each way. It needs socat and the same network isolation tools as
+  `make benchmark-delay`. Set `KH_COMPARE` to a directory containing an
+  earlier pair of persistent executables to alternate builds.
+
+Integration tests and benchmarks also need Python 3, Git history containing
+that revision, Bubblewrap with user namespaces, a C compiler, and OpenSSH
+client and server binaries. They use disposable keys, local pipes and a
+private `/dev` containing synthetic inputs.
+
+The transport experiments use temporary listeners confined to a loopback-only
+network namespace. Run `make benchmark-transports` with OpenSSL and a TLS-enabled
+socat. `make benchmark-delay` also needs iproute2, unshare, nested user namespaces
+and kernel netem support. Neither command changes host network settings.
 
 ## Limitations
 
@@ -156,8 +230,10 @@ For edge switching or clipboard sharing, look at
 4. Every input event is forwarded as is, 10 bytes each, batched per read.
    Keyboard autorepeat is dropped; the receiver repeats keys on its own.
 5. On Super + Ctrl + K, a second launch, or a dropped connection, the sender
-   releases the grab, and the receiver releases any held keys and buttons
-   and removes the virtual devices.
+   releases the grab before waiting for SSH to exit. The receiver releases
+   held keys and buttons and removes the virtual devices on EOF. If an input
+   queue overflows or SSH writes remain blocked, sharing stops to avoid
+   replaying stale input.
 
 ## License
 

@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Keyhopper · Session and transport benchmarks</title>
+<style>
+:root{color-scheme:light dark;--ink:var(--foreground,CanvasText);--weak:color-mix(in srgb,var(--ink) 69%,transparent);--line:color-mix(in srgb,var(--ink) 14%,transparent);--a:var(--chart-1,light-dark(#4567bc,#98b4ff));--b:var(--chart-2,light-dark(#13806b,#57d4af));--mutebar:color-mix(in srgb,var(--ink) 35%,transparent)}
+*{box-sizing:border-box}
+body{margin:0;font:14px/1.46 var(--font-sans,system-ui,sans-serif);color:var(--ink);font-variant-numeric:tabular-nums}
+main{max-width:790px;margin:auto}
+h2,p,figure{margin:0}
+h2{font-size:17px;letter-spacing:-.02em;font-weight:620}
+small,figcaption,footer{font-size:12px;color:var(--weak)}
+.flex{display:flex;gap:6px 16px;justify-content:space-between;align-items:center;flex-wrap:wrap}
+select{color:var(--ink);background:var(--card,Canvas);border:1px solid var(--line);border-radius:7px;font:inherit;padding:6px}
+.hero{display:flex;gap:12px;align-items:center;margin:16px 0}
+#gain{font-size:37px;letter-spacing:-.05em;line-height:1.2;font-weight:640}
+#chart{display:grid;grid-template-columns:auto 1fr auto;gap:16px 12px;align-items:center;font-size:13px}
+.track{height:12px;background:color-mix(in srgb,var(--ink) 6%,transparent);border-radius:2px;overflow:hidden}
+.bar{height:12px;border-radius:2px}
+.time{text-align:right;font:13px var(--font-mono,monospace)}
+figcaption{margin-top:12px}
+hr{border:0;border-top:1px solid var(--line);margin:18px 0}
+table{border-collapse:collapse;width:100%;font-size:13px;margin:9px 0 14px}
+td,th{padding:8px 0;text-align:right}
+th{font-weight:460;color:var(--weak);font-size:12px}
+td:first-child,th:first-child{text-align:left}
+td{border-top:1px solid var(--line)}
+td span{font-size:11px;color:var(--weak)}
+#note{background:var(--card,color-mix(in srgb,var(--ink) 5%,transparent));padding:16px;border-radius:var(--radius,10px);font-size:13px}
+footer{margin-top:14px}
+@media(max-width:540px){
+  #chart{grid-template-columns:1fr auto;gap:5px 8px}
+  .track{grid-column:1/-1;grid-row:var(--row);margin-bottom:7px}
+  figcaption{margin-top:5px}
+  table{font-size:12px}
+  td span{display:none}
+  th{font-size:11px}
+  select{font-size:16px}
+  #gain{font-size:32px}
+}
+</style>
+</head>
+<body>
+<main id="kh-sessions">
+<div class="flex"><h2>Time to switch to the desktop</h2>
+<select id="scenario" aria-label="Simulated network conditions">
+<option value="1">1 ms delay each way</option>
+<option value="0">Loopback, no added delay</option>
+</select></div>
+<div aria-live="polite">
+<div class="hero"><strong id="gain"></strong><div>faster on repeat switches<br><small id="detail"></small></div></div>
+<figure>
+<div id="chart"></div>
+<figcaption id="first"></figcaption>
+</figure>
+<hr>
+<h2>Does changing transport help?</h2>
+<small>Persistent sessions · milliseconds · lower is better</small>
+<table>
+<thead><tr><th>Transport</th><th>First start</th><th>Resume</th><th>Key p50</th><th>Key p99</th></tr></thead>
+<tbody id="comparison"></tbody>
+</table>
+<div id="note"></div>
+</div>
+<footer>Per persistent transport and scenario · 10 fresh connections, 100 resumes and 2,000 key frames. Synthetic devices in a private Linux network namespace. Plain TCP is a lab control only. No hardware or display latency included.</footer>
+</main>
+<script>
+const host=document.getElementById('kh-sessions');
+const get=id=>host.querySelector('#'+id);
+const input=get('scenario');
+const datasets=[
+{base:324.974965,mux:207.654186,rows:[
+['SSH',325.883806,0.833430,0.056860,0.094211],
+['Mutual TLS',212.243028,0.826860,0.055111,0.091921],
+['Plain TCP',206.637944,0.791809,0.048101,0.077491]]},
+{base:342.617685,mux:213.584667,rows:[
+['SSH',344.716145,2.845834,1.064613,1.098534],
+['Mutual TLS',222.200568,2.816774,1.057862,1.103943],
+['Plain TCP',214.752851,2.816665,1.053523,1.089814]]}];
+function update(){
+  const {base,mux,rows}=datasets[Number(input.value)];
+  const [ssh,tls]=rows;
+  const warm=ssh[2];
+  get('gain').textContent=Math.round(base/warm)+'×';
+  get('detail').textContent='Median activation · '+base.toFixed(2)+' ms → '+warm.toFixed(2)+' ms';
+  get('chart').innerHTML=[['New SSH session',base,'--a'],['Reuse SSH only',mux,'--mutebar'],['Reuse SSH + devices',warm,'--b']].map(([label,t,color],i)=>
+    '<span>'+label+'</span><div class="track" style="--row:'+(2*i+2)+'"><div class="bar" style="width:'+t/base*100+'%;background:var('+color+')"></div></div><span class="time">'+t.toFixed(2)+' ms</span>').join('');
+  get('first').textContent='The first persistent SSH launch still takes '+ssh[1].toFixed(2)+' ms. Repeat switches skip the 200 ms discovery wait and the SSH login.';
+  get('comparison').innerHTML=rows.map(([label,...times])=>'<tr><td>'+label+'</td>'+times.map((t,i)=>'<td>'+t.toFixed(i===0?2:3)+'</td>').join('')+'</tr>').join('');
+  get('note').innerHTML='<b>Keep SSH for repeat use.</b> Mutual TLS saved '+(ssh[1]-tls[1]).toFixed(0)+' ms on the first launch and '+((ssh[3]-tls[3])*1000).toFixed(1)+' µs per key at the median. The TLS prototype requires a listening service and paired certificates.';
+}
+input.addEventListener('change',update);
+update();
+</script>
+</body>
+</html>
